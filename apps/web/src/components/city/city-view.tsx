@@ -157,6 +157,8 @@ interface Props {
   haunt?: number[] | null;
   /** The Blood Moon is up: the city goes red. */
   moon?: boolean;
+  /** Winter: snow falls over the city. */
+  winter?: boolean;
   /** Someone reached a pumpkin first; `practice` for the preview's own pumpkins. */
   onPumpkin?: (e: PumpkinGot, practice?: boolean) => void;
   /** The Halloween preview: practice pumpkins round you, only in this browser. */
@@ -955,6 +957,8 @@ export const CityView = forwardRef<CityHandle, Props>(function CityView(props, r
       if (location.hostname === 'localhost') (window as unknown as { __city: unknown }).__city = s;
       r.hunts.pumpkins = s.pk.length ? [...(s.net?.pumpkins ?? []), ...s.pk] : (s.net?.pumpkins ?? []);
       r.hunts.moon = !!p.moon;
+      // Snow: all winter, and whenever the cash truck is out.
+      r.truck.snow = !!p.winter || !!s.cash;
       const most = s.net?.wanted;
       if (most && !most.claimed)
         for (const x of people)

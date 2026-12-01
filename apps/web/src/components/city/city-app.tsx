@@ -224,8 +224,6 @@ const LOCK_NAME: Record<LockKind, string> = {
   dial: 'Spin the safe dial',
 };
 /** "Clowns are", "MCGA Gang is". */
-/** Wallets that see new things (raid alerts, the season tab) while the owner tries them, before everyone does. */
-const PREVIEW_FOR = new Set(['0xfeabcf41468ba196279fd058ad67e2e49fc4cec2']);
 const verb = (g: GangId) => (GANGS[g].name.endsWith('s') ? 'are' : 'is');
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
@@ -682,7 +680,10 @@ export function CityApp() {
   // Local testing sees the previews too (nobody else's wallet can sign in there).
   const [local, setLocal] = useState(false);
   useEffect(() => setLocal(location.hostname === 'localhost'), []);
-  const preview = local || (!!me?.address && PREVIEW_FOR.has(me.address.toLowerCase()));
+  // The owner's wallets are the server's ADMIN_WALLETS (/api/war/me says `admin`), so every one of them sees it.
+  const preview = local || !!me?.admin;
+  // December: snow over the city (the owner's wallets first, while they look at it).
+  const winter = preview && new Date(now).getUTCMonth() === 11;
   /** Starts the cash truck: it drives up near you; the bags go to your gang's door (or the warehouse's). */
   const startTruck = () => {
     const home = (chog?.gang && placeOf(chog.gang)?.door) || placeOf('training')!.door;
@@ -1581,6 +1582,7 @@ export function CityApp() {
         wanted={city?.burns.posters.map((p) => p.chog)}
         haunt={haunt}
         moon={moonUp}
+        winter={winter}
         practicePumpkins={previewing}
         onPumpkin={pumpkinGot}
         onWanted={wantedNews}
