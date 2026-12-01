@@ -26,6 +26,7 @@ import { CityArt } from './art';
 import type { Halloween, HauntView } from './halloween';
 import { CityHunts } from './hunts';
 import { CityTruck } from './truck-fx';
+import { BULBS, BULB_LIGHT, dress, drawBulb, treeBulbs, twinkle } from './christmas';
 import { FACADE, LANDMARK_RISE, paintLandmark, paintWall, paintYard, treeOf } from './landmarks';
 
 // Draws the city at night in the same 3/4 view as the vaults: ground tiles, buildings (roof at the back, front
@@ -178,6 +179,9 @@ function doorLight(hex: string): RGB {
   return [mix(n >> 16, 140), mix((n >> 8) & 255, 118), mix(n & 255, 80)];
 }
 
+/** Christmas: how far above the front edge a gang's door wreath hangs, in tiles. */
+const WREATH_UP = 1.75;
+
 /** How big a prop's drawn art is, in tiles: by width where that's set, else by height. */
 const ART_TALL: Record<Prop['kind'], number> = {
   lamp: 2.3,
@@ -226,6 +230,83 @@ export class CityRenderer {
   readonly hunts = new CityHunts();
   /** The winter cash truck and its bags (truck-fx.ts). */
   readonly truck = new CityTruck();
+  /** Christmas (christmas.ts): snow on the ground and on everything standing, lights on the rooflines. */
+  private xmas = false;
+  private xmasTree: HTMLImageElement | null = null;
+  private wreath: HTMLImageElement | null = null;
+  setChristmas(on: boolean) {
+    if (on === this.xmas) return;
+    this.xmas = on;
+    if (on && !this.xmasTree && typeof Image !== 'undefined') {
+      this.xmasTree = new Image();
+      this.xmasTree.decoding = 'async';
+      this.xmasTree.src = '/art/christmas/tree.webp';
+      this.wreath = new Image();
+      this.wreath.decoding = 'async';
+      // The buildings are drawn once and kept: draw them again with the wreath once it's here.
+      this.wreath.onload = () => this.buildings.clear();
+      this.wreath.src = '/art/christmas/wreath.webp';
+    }
+    this.tiles = {};
+    this.buildings.clear();
+    if (this.t && this.view.w) this.buildTiles();
+    if (on) this.warmChristmas();
+  }
+  /** Local testing: the snow maker, to look at one picture's snow on its own. */
+  static {
+    if (typeof window !== 'undefined' && location.hostname === 'localhost')
+      (window as unknown as { __dress: typeof dress }).__dress = dress;
+  }
+  /** A building's Christmas snow and roofline bulbs (sized by the building in tiles, so it's the same at any zoom). */
+  private buildingDress(p: Place, img: HTMLImageElement) {
+    const k = Math.min(p.w / img.naturalWidth, (p.h + LANDMARK_RISE) / img.naturalHeight);
+    const wide = img.naturalWidth * k;
+    return dress(img, 0.15 / wide, 0.42 / wide, 0.3);
+  }
+  /** A prop's Christmas snow. */
+  private propDress(kind: Prop['kind'], img: HTMLImageElement) {
+    const wide = ART_WIDE[kind] || (ART_TALL[kind] * img.naturalWidth) / img.naturalHeight;
+    return dress(img, (kind === 'tree' ? 0.3 : 0.2) / wide, 0);
+  }
+  /** Christmas: work out every picture's snow in spare moments, one at a time, so walking past never stutters. */
+  private warmed = false;
+  private warmChristmas() {
+    if (this.warmed || typeof window === 'undefined') return;
+    this.warmed = true;
+    const jobs: (() => boolean)[] = [];
+    for (const p of CITY.places)
+      jobs.push(() => {
+        const img = this.artOf(p);
+        return !!img && !!this.buildingDress(p, img);
+      });
+    for (const kind of ['tree', 'lamp', 'bench', 'hydrant', 'stall'] as const)
+      jobs.push(() => {
+        const img = this.art.get(kind);
+        return !!img && !!this.propDress(kind, img);
+      });
+    for (let n = 0; n < 4; n++)
+      jobs.push(() => {
+        const img = this.art.get(`car-${n}`);
+        return !!img && !!this.propDress('car', img);
+      });
+    let tries = 0;
+    const idle = (fn: () => void) =>
+      'requestIdleCallback' in window
+        ? window.requestIdleCallback(fn, { timeout: 2000 })
+        : setTimeout(fn, 60);
+    const next = () => {
+      const job = jobs.shift();
+      if (!job) return;
+      // Its picture may still be loading: try it again later (a few times).
+      if (!job() && tries++ < 200) jobs.push(job);
+      idle(next);
+    };
+    idle(next);
+  }
+  private get bigTree() {
+    const im = this.xmasTree;
+    return this.xmas && im?.complete && im.naturalWidth ? im : null;
+  }
   private hauntView(): HauntView {
     return {
       g: this.g,
@@ -349,6 +430,7 @@ export class CityRenderer {
         g.fillRect(Math.floor(r * t), Math.floor(q * t), Math.max(1, t / 24), Math.max(1, t / 24));
       }
     };
+    if (this.xmas) return this.snowTiles(speckle);
     for (let v = 0; v < 4; v++) {
       this.tile(`road${v}`, (g, t) => speckle(g, t, '#1b1828', '#24203a', v));
       this.tile(`walk${v}`, (g, t) => {
@@ -417,6 +499,99 @@ export class CityRenderer {
     });
   }
 
+  /**
+   * Christmas ground, under the same names: pavements, yards and the plaza under trodden snow (paving still
+   * showing through in places), grass under deep snow with a few tufts poking out, roads grey slush.
+   */
+  private snowTiles(
+    speckle: (g: CanvasRenderingContext2D, t: number, base: string, dots: string, seed: number) => void,
+  ) {
+    const drift = (g: CanvasRenderingContext2D, t: number, seed: number, color: string, n: number) => {
+      g.fillStyle = color;
+      for (let i = 0; i < n; i++) {
+        const x = hash(seed, i + 3) * t;
+        const y = hash(i + 3, seed) * t;
+        g.beginPath();
+        g.ellipse(
+          x,
+          y,
+          t * (0.12 + hash(seed + i, 5) * 0.16),
+          t * (0.05 + hash(5, seed + i) * 0.06),
+          0,
+          0,
+          Math.PI * 2,
+        );
+        g.fill();
+      }
+    };
+    for (let v = 0; v < 4; v++) {
+      this.tile(`road${v}`, (g, t) => speckle(g, t, '#2c2f42', '#3a3e57', v));
+      this.tile(`walk${v}`, (g, t) => {
+        g.fillStyle = v % 2 ? '#c9cee4' : '#c4c9e0';
+        g.fillRect(0, 0, t, t);
+        // Paving joints showing through where feet have worn the snow thin.
+        g.strokeStyle = 'rgba(120,124,160,0.35)';
+        g.lineWidth = Math.max(1, t / 36);
+        g.strokeRect(0.5, 0.5, t - 1, t - 1);
+        drift(g, t, v + 11, 'rgba(255,255,255,0.55)', 2);
+        drift(g, t, v + 31, 'rgba(150,158,200,0.35)', 1);
+      });
+      this.tile(`yard${v}`, (g, t) => {
+        g.fillStyle = (v & 1) ^ (v >> 1) ? '#c0c5dd' : '#bac0d9';
+        g.fillRect(0, 0, t, t);
+        g.strokeStyle = 'rgba(120,124,160,0.3)';
+        g.lineWidth = Math.max(1, t / 40);
+        g.strokeRect(0.5, 0.5, t - 1, t - 1);
+        drift(g, t, v + 41, 'rgba(255,255,255,0.5)', 2);
+      });
+      this.tile(`grass${v}`, (g, t) => {
+        g.fillStyle = v % 2 ? '#dde1f2' : '#d8dcef';
+        g.fillRect(0, 0, t, t);
+        drift(g, t, v + 51, 'rgba(170,178,215,0.45)', 2);
+        // A few dark tufts of grass poking through.
+        g.strokeStyle = '#2f5a46';
+        g.lineWidth = Math.max(1, t / 30);
+        for (let i = 0; i < 2; i++) {
+          const x = hash(v, i + 60) * t;
+          const y = hash(i + 60, v) * t;
+          g.beginPath();
+          g.moveTo(x, y);
+          g.lineTo(x + t * 0.03, y - t * 0.08);
+          g.moveTo(x + t * 0.06, y);
+          g.lineTo(x + t * 0.08, y - t * 0.06);
+          g.stroke();
+        }
+      });
+      this.tile(`plaza${v}`, (g, t) => {
+        g.fillStyle = '#c3c8e0';
+        g.fillRect(0, 0, t, t);
+        g.fillStyle = v % 2 ? '#cdd2e8' : '#bdc2db';
+        g.fillRect(t * 0.04, t * 0.04, t * 0.44, t * 0.44);
+        g.fillRect(t * 0.52, t * 0.52, t * 0.44, t * 0.44);
+        drift(g, t, v + 71, 'rgba(255,255,255,0.5)', 2);
+      });
+    }
+    this.tile('crossH', (g, t) => {
+      speckle(g, t, '#2c2f42', '#3a3e57', 7);
+      g.fillStyle = '#d9dcef';
+      g.globalAlpha = 0.4;
+      for (let i = 0; i < 3; i++) g.fillRect(t * 0.08, t * (0.08 + i * 0.33), t * 0.84, t * 0.17);
+    });
+    this.tile('crossV', (g, t) => {
+      speckle(g, t, '#2c2f42', '#3a3e57', 8);
+      g.fillStyle = '#d9dcef';
+      g.globalAlpha = 0.4;
+      for (let i = 0; i < 3; i++) g.fillRect(t * (0.08 + i * 0.33), t * 0.08, t * 0.17, t * 0.84);
+    });
+    this.tile('pen', (g, t) => {
+      g.fillStyle = '#b9bdd2';
+      g.fillRect(0, 0, t, t);
+      g.fillStyle = '#b1b5cb';
+      g.fillRect(t * 0.5, 0, t * 0.5, t * 0.5);
+      g.fillRect(0, t * 0.5, t * 0.5, t * 0.5);
+    });
+  }
+
   private groundTile(x: number, y: number): HTMLCanvasElement | undefined {
     const v = Math.floor(hash(x, y) * 4);
     switch (groundAt(x, y)) {
@@ -458,8 +633,24 @@ export class CityRenderer {
         const tile = this.groundTile(x, y);
         if (tile) g.drawImage(tile, Math.floor(this.sx(x)), Math.floor(this.sy(y)), t + 1, t + 1);
       }
+    // Christmas: two darker wheel tracks in each lane, pressed into the slush.
+    if (this.xmas) {
+      g.fillStyle = 'rgba(12,12,22,0.6)';
+      for (let y = y0; y <= y1; y++)
+        for (let x = x0; x <= x1; x++) {
+          if (groundAt(x, y) !== Ground.Road) continue;
+          const h = inHRoad(y) && !inVRoad(x);
+          const v = inVRoad(x) && !inHRoad(y);
+          for (const off of [0.32, 1.12, 1.88, 2.68]) {
+            if (h && Math.floor((y % PERIOD_Y) + 0.0) === Math.floor(off))
+              g.fillRect(this.sx(x), this.sy(y - (y % PERIOD_Y) + off) - t * 0.065, t + 1, t * 0.13);
+            if (v && Math.floor(x % PERIOD_X) === Math.floor(off))
+              g.fillRect(this.sx(x - (x % PERIOD_X) + off) - t * 0.065, this.sy(y), t * 0.13, t + 1);
+          }
+        }
+    }
     // Lane dashes down the middle of every road, and kerbs where pavement meets road.
-    g.fillStyle = '#8a7a3a';
+    g.fillStyle = this.xmas ? 'rgba(138,122,58,0.45)' : '#8a7a3a';
     for (let y = y0; y <= y1; y++)
       for (let x = x0; x <= x1; x++) {
         if (groundAt(x, y) !== Ground.Road) continue;
@@ -480,7 +671,8 @@ export class CityRenderer {
           const n = groundAt(gx, gy);
           return n === Ground.Road || n === Ground.Cross;
         };
-        g.fillStyle = '#4a4466';
+        // Christmas: the kerbs are banked up with ploughed snow.
+        g.fillStyle = this.xmas ? '#e8ebf7' : '#4a4466';
         if (road(x, y + 1)) g.fillRect(this.sx(x), this.sy(y + 1) - kerb, t, kerb);
         if (road(x, y - 1)) g.fillRect(this.sx(x), this.sy(y), t, kerb * 0.6);
         if (road(x - 1, y)) g.fillRect(this.sx(x), this.sy(y), kerb * 0.6, t);
@@ -499,7 +691,7 @@ export class CityRenderer {
 
   private buildingSprite(p: Place, look: PlaceLook | undefined, now: number): HTMLCanvasElement {
     const art = this.artOf(p);
-    const key = `${p.id}:${look?.tier ?? 0}:${look?.rank ?? 0}:${look?.mine ? 1 : 0}:${art ? 1 : 0}`;
+    const key = `${p.id}:${look?.tier ?? 0}:${look?.rank ?? 0}:${look?.mine ? 1 : 0}:${art ? 1 : 0}:${this.xmas ? 1 : 0}`;
     const have = this.buildings.get(p.id);
     if (have && have.key === key) return have.c;
     const { t, dpr } = this;
@@ -588,6 +780,16 @@ export class CityRenderer {
     const w = img.naturalWidth * k;
     const h = img.naturalHeight * k;
     g.drawImage(img, (W - w) / 2, H - h, w, h);
+    if (this.xmas) {
+      const d = this.buildingDress(p, img);
+      if (d) g.drawImage(d.snow, (W - w) / 2, H - h, w, h);
+      // A wreath over the gang's front door (the door is in the middle of the front, at the bottom).
+      const wr = this.wreath;
+      if (p.kind === 'gang' && wr?.complete && wr.naturalWidth) {
+        const s = t * 0.78;
+        g.drawImage(wr, W / 2 - s / 2, H - t * WREATH_UP - s / 2, s, s);
+      }
+    }
   }
 
   /** How high a drawn building's picture reaches above its plot's front edge, in px. */
@@ -1043,14 +1245,27 @@ export class CityRenderer {
       g.beginPath();
       g.ellipse(x, y + t * 0.12, Math.max(w * 0.35, t * 0.2), t * 0.14, 0, 0, Math.PI * 2);
       g.fill();
+      // Christmas: the plaza's fountain freezes under the big tree.
+      const big = p.kind === 'fountain' ? this.bigTree : null;
+      if (big) {
+        const bw = t * 3.4;
+        const bh = (big.naturalHeight / big.naturalWidth) * bw;
+        g.drawImage(big, x - bw / 2, y + t * 0.9 - bh, bw, bh);
+        return;
+      }
+      const snow = this.xmas && p.kind !== 'fountain' ? this.propDress(p.kind, raw) : null;
       if (p.kind === 'tree') {
         // A gentle sway from the trunk, each tree in its own time.
         g.save();
         g.translate(x, y + foot);
         g.rotate(Math.sin(now / 1700 + p.x * 1.3) * 0.025);
         g.drawImage(art, -w / 2, -h, w, h);
+        if (snow) g.drawImage(snow.snow, -w / 2, -h, w, h);
         g.restore();
-      } else g.drawImage(art, x - w / 2, y + foot - h, w, h);
+      } else {
+        g.drawImage(art, x - w / 2, y + foot - h, w, h);
+        if (snow) g.drawImage(snow.snow, x - w / 2, y + foot - h, w, h);
+      }
       return;
     }
     g.lineWidth = 2;
@@ -2095,6 +2310,7 @@ export class CityRenderer {
     if (haunt && hv) lit.push(...haunt.lights(hv, now).map((l) => ({ ...l, k: (l.k ?? 1) * haunt.fade })));
     lit.push(...this.hunts.lights(hview));
     lit.push(...this.truck.lights(hview));
+    if (this.xmas) lit.push(...this.christmasLights(inView, now));
     this.drawNight(x0, y0, x1, y1, now, lit, [...opts.jailed, ...people], {
       moon: this.hunts.mix,
       eerie: haunt ? haunt.fade : 0,
@@ -2108,6 +2324,7 @@ export class CityRenderer {
     this.hunts.bloodMoon(g, hview, now);
     this.hunts.glow(g, hview, now);
     this.truck.glow(g, hview, now);
+    if (this.xmas) this.christmasBulbs(inView, now);
 
     for (const p of CITY.places) {
       const look = this.places[p.id];
@@ -2133,6 +2350,140 @@ export class CityRenderer {
       me ? { x: me.x, y: me.y } : null,
       hunted && me && hunted.gang !== me.gang ? { x: hunted.x, y: hunted.y, bounty: hunted.hunted! } : null,
     );
+  }
+
+  /** Where a drawn building's picture sits on screen: its left, top and scale (picture px -> screen px). */
+  private artRect(p: Place, img: HTMLImageElement) {
+    const { t } = this;
+    const W = p.w * t;
+    const H = p.h * t;
+    const k = Math.min(W / img.naturalWidth, (H + this.lipOf(p)) / img.naturalHeight);
+    return {
+      x: this.sx(p.x) + (W - img.naturalWidth * k) / 2,
+      y: this.sy(p.y) + H - img.naturalHeight * k,
+      k,
+    };
+  }
+
+  /** Where a drawn prop's picture sits on screen (as drawProp draws it). */
+  private propRect(pr: Prop, img: HTMLImageElement) {
+    const { t } = this;
+    const tall = ART_TALL[pr.kind] * t;
+    const wide = ART_WIDE[pr.kind] * t;
+    const k = wide ? wide / img.naturalWidth : tall / img.naturalHeight;
+    const h = img.naturalHeight * k;
+    const foot = pr.kind === 'fountain' ? h * 0.5 : t * 0.15;
+    return { x: this.sx(pr.x) - (img.naturalWidth * k) / 2, y: this.sy(pr.y) + foot - h, k };
+  }
+
+  /** Christmas: the rooflines' and trees' bulbs, twinkling, drawn over the lit city so they shine. */
+  private christmasBulbs(inView: (x: number, y: number, m: number) => boolean, now: number) {
+    const { g, t } = this;
+    const r = Math.max(2, t * 0.075);
+    let i = 0;
+    for (const p of CITY.places) {
+      const img = this.artOf(p);
+      if (!img || !inView(p.x + p.w / 2, p.y + p.h / 2, p.w)) continue;
+      const k = this.artRect(p, img);
+      const d = this.buildingDress(p, img);
+      if (!d) continue;
+      const pts = d.bulbs.map((b) => ({ x: k.x + b.x * k.k, y: k.y + b.y * k.k }));
+      // The wire, sagging a little between bulbs that are next to each other along the roof.
+      g.strokeStyle = 'rgba(20,18,36,0.85)';
+      g.lineWidth = Math.max(1, t * 0.025);
+      g.beginPath();
+      for (let j = 1; j < pts.length; j++) {
+        const a = pts[j - 1]!;
+        const b = pts[j]!;
+        if (Math.hypot(b.x - a.x, b.y - a.y) > t * 0.95) continue;
+        g.moveTo(a.x, a.y);
+        g.quadraticCurveTo((a.x + b.x) / 2, (a.y + b.y) / 2 + t * 0.09, b.x, b.y);
+      }
+      g.stroke();
+      pts.forEach((b, j) => drawBulb(g, b.x, b.y, r, BULBS[j % 4]!, twinkle(i + j, now)));
+      i += pts.length;
+    }
+    for (const pr of CITY.props) {
+      if (pr.kind !== 'tree' || !inView(pr.x, pr.y, 3)) continue;
+      const img = this.art.get('tree');
+      if (!img) continue;
+      const k = this.propRect(pr, img);
+      treeBulbs(img, 9).forEach((b, j) =>
+        drawBulb(
+          g,
+          k.x + b.x * k.k,
+          k.y + b.y * k.k,
+          r * 0.9,
+          BULBS[(j + Math.round(pr.x)) % 4]!,
+          twinkle(j * 3 + pr.x, now),
+        ),
+      );
+    }
+    // The big tree's star.
+    const big = this.bigTree;
+    const f = CITY.props.find((p) => p.kind === 'fountain');
+    if (big && f && inView(f.x, f.y, 4)) {
+      const bw = t * 3.4;
+      const bh = (big.naturalHeight / big.naturalWidth) * bw;
+      const sx = this.sx(f.x);
+      const sy = this.sy(f.y) + t * 0.9 - bh + bh * 0.06;
+      const k = 0.6 + 0.4 * Math.sin(now / 400);
+      g.save();
+      g.globalCompositeOperation = 'lighter';
+      const gr = g.createRadialGradient(sx, sy, 0, sx, sy, t * 1.1);
+      gr.addColorStop(0, `rgba(255,220,120,${0.55 * k})`);
+      gr.addColorStop(1, 'rgba(255,220,120,0)');
+      g.fillStyle = gr;
+      g.fillRect(sx - t * 1.1, sy - t * 1.1, t * 2.2, t * 2.2);
+      g.restore();
+    }
+  }
+
+  /** Christmas light for the night: the coloured glow of each roofline's bulbs, the trees, the big tree. */
+  private christmasLights(inView: (x: number, y: number, m: number) => boolean, now: number): Glow[] {
+    const { t } = this;
+    const out: Glow[] = [];
+    for (const p of CITY.places) {
+      const img = this.artOf(p);
+      if (!img || !inView(p.x + p.w / 2, p.y + p.h / 2, p.w)) continue;
+      const k = this.artRect(p, img);
+      const d = this.buildingDress(p, img);
+      if (!d || !d.bulbs.length) continue;
+      // A handful of soft coloured glows along the roofline (one per few bulbs, so the light map stays cheap).
+      const step = Math.max(1, Math.floor(d.bulbs.length / 5));
+      for (let j = 0; j < d.bulbs.length; j += step) {
+        const b = d.bulbs[j]!;
+        out.push({
+          x: k.x + b.x * k.k,
+          y: k.y + b.y * k.k,
+          r: t * 1.5,
+          rgb: BULB_LIGHT[(j / step) % 4]!,
+          k: 0.55,
+        });
+      }
+    }
+    for (const pr of CITY.props)
+      if (pr.kind === 'tree' && inView(pr.x, pr.y, 3))
+        out.push({
+          x: this.sx(pr.x),
+          y: this.sy(pr.y) - t * 1.1,
+          r: t * 1.4,
+          rgb: BULB_LIGHT[Math.round(pr.x) % 4]!,
+          k: 0.45,
+        });
+    const f = CITY.props.find((p) => p.kind === 'fountain');
+    if (this.bigTree && f && inView(f.x, f.y, 5)) {
+      const pulse = 0.85 + 0.15 * Math.sin(now / 700);
+      out.push({
+        x: this.sx(f.x),
+        y: this.sy(f.y) - t * 1.6,
+        r: t * 4,
+        rgb: [150, 120, 60],
+        k: pulse * 0.75,
+      });
+      out.push({ x: this.sx(f.x), y: this.sy(f.y) - t * 0.2, r: t * 2.6, rgb: [120, 60, 60], k: 0.6 });
+    }
+    return out;
   }
 
   /**

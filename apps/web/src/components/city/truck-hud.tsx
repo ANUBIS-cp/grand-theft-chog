@@ -136,17 +136,25 @@ function TruckEnd(props: {
   );
 }
 
-/** Pins in the back doors' lock: tap when the pin is in the gold band. Corners make the pin jump about. */
+/**
+ * Pins in the back doors' lock: tap when the pin is in the gold band. Tuned like the vault door's pins (the
+ * tumbler lock players already know, packages/game/src/lock/sim.ts): the pin slides back and forth at a steady
+ * speed, never whipping through the middle, and spends about half a second in the band, a little less on each
+ * pin. A corner only makes it a touch quicker.
+ */
 const PINS = 3;
 const MISSES = 2;
+/** The bar's width a second, for pins 1, 2 and 3 (the vault's pins go 0.27 to 0.51). */
+const PIN_SPEED = [0.3, 0.37, 0.44];
+const BAND = 0.2;
 
 function TruckLock(props: { turning: () => number; onPicked: () => void; onThrown: () => void }) {
   const [, redraw] = useState(0);
   const st = useRef({
     pin: 0,
     misses: 0,
-    phase: Math.random() * 6.28,
-    pos: 0.5,
+    pos: Math.random() < 0.5 ? 0.04 : 0.96,
+    dir: 1,
     band: 0.25 + Math.random() * 0.5,
     shake: 0,
     flash: 0,
@@ -165,9 +173,16 @@ function TruckLock(props: { turning: () => number; onPicked: () => void; onThrow
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
       const turn = Math.abs(cb.current.turning());
-      // Faster on each pin, and a corner throws it about.
-      s.phase += dt * (2.6 + s.pin * 0.7 + turn * 2.2);
-      s.pos = 0.5 + 0.46 * Math.sin(s.phase) + turn * 0.05 * Math.sin(now / 37);
+      // A steady slide to one end and back, a bit faster on each pin and round a corner.
+      const v = PIN_SPEED[Math.min(s.pin, PINS - 1)]! * (1 + turn * 0.15);
+      s.pos += s.dir * v * dt;
+      if (s.pos > 0.97) {
+        s.pos = 0.97;
+        s.dir = -1;
+      } else if (s.pos < 0.03) {
+        s.pos = 0.03;
+        s.dir = 1;
+      }
       redraw((n) => n + 1);
       if (!s.done) raf = requestAnimationFrame(frame);
     };
@@ -186,7 +201,6 @@ function TruckLock(props: { turning: () => number; onPicked: () => void; onThrow
     // Runs once; everything is read through refs.
   }, []);
 
-  const BAND = 0.17;
   function tap() {
     const s = st.current;
     if (s.done) return;
@@ -200,7 +214,10 @@ function TruckLock(props: { turning: () => number; onPicked: () => void; onThrow
         setTimeout(() => cb.current.onPicked(), 180);
       } else {
         sound.current?.pin();
-        s.band = 0.15 + Math.random() * 0.7;
+        // The next band somewhere else, never right where the pin is now.
+        let b = 0.2 + Math.random() * 0.6;
+        if (Math.abs(b - s.pos) < 0.25) b = b > 0.5 ? b - 0.3 : b + 0.3;
+        s.band = b;
       }
     } else {
       s.misses++;

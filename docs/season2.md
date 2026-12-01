@@ -85,6 +85,16 @@ Busted means 1 hour plus 1 hour per star in jail. Now you can break out.
 
 Plus more games for different tastes: Fight Night (action), Turf War (team), Jailbreak (stealth), street races (cars).
 
+## Christmas in the city (live 1 Dec, for everyone)
+
+From 1 December to 2 January (`christmasCity` in `packages/game/src/season.ts`) the whole city is dressed for Christmas:
+
+- **Snow everywhere:** pavements, yards, grass and the plaza under snow, roads grey slush with wheel tracks, kerbs banked with ploughed snow, snow falling.
+- **Snow on everything standing:** worked out from each picture (`apps/web/src/components/city/christmas.ts`): snow settles on any top gentler than about 60 degrees (roofs, treetops, car roofs, lamps, stalls, hydrants), outlined in the art's navy ink, and roofs get a patchy dusting. Worked out once per picture in spare moments after the page loads, so walking never stutters.
+- **Lights:** strings of red, gold, green and blue bulbs on a wire along every building's roofline, bulbs in the trees, all twinkling and lighting the snow around them.
+- **The plaza:** the fountain freezes under a big decorated Christmas tree with presents (Gemini art, `art-in/christmas/tree.jpeg`), its star glowing.
+- **Wreaths** over every gang's front door (`art-in/christmas/wreath.jpeg`). Both pictures are cut by `tools/images/christmas-art.ts`.
+
 ## The winter heist: the cash truck (preview built 18 Nov)
 
 The December event is the Armored Truck from the owner's picks, on foot for now (no cars yet), dressed for winter.

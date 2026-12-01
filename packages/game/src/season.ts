@@ -71,3 +71,10 @@ export const halloweenCity = (t: number) => (isJudging(t) ? bloodMoon(t) !== nul
 /** A vault robbed at `t` is haunted: lights out and a phantom drifting through the walls. */
 export const hauntedVault = (target: string, t: number) =>
   bloodMoon(t) !== null || (halloweenCity(t) && (SPOOKY_GANGS as readonly string[]).includes(target));
+
+// Christmas: the whole city in snow and lights, every year from 1 December to 2 January (UTC).
+/** The city is dressed for Christmas at `t`. */
+export function christmasCity(t: number): boolean {
+  const d = new Date(t);
+  return d.getUTCMonth() === 11 || (d.getUTCMonth() === 0 && d.getUTCDate() < 2);
+}

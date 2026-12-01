@@ -1,6 +1,6 @@
 'use client';
 import { GANGS, GANG_IDS, metadataIdFor, type GangId } from '@chog-city/data';
-import { dayOf, halloweenCity, hauntedVault, isJudging, nextBloodMoon } from '@chog-city/game';
+import { christmasCity, dayOf, halloweenCity, hauntedVault, isJudging, nextBloodMoon } from '@chog-city/game';
 import { CITY, EMOTES, HEAD_START, getawayTime, placeOf, type Emote, type Place } from '@chog-city/game/city';
 import { encodeLock, lockFor, type LockKind } from '@chog-city/game/lock';
 import { RUSH_BANK, rushRules, rushSeed } from '@chog-city/game/rush';
@@ -682,8 +682,8 @@ export function CityApp() {
   useEffect(() => setLocal(location.hostname === 'localhost'), []);
   // The owner's wallets are the server's ADMIN_WALLETS (/api/war/me says `admin`), so every one of them sees it.
   const preview = local || !!me?.admin;
-  // December: snow over the city (the owner's wallets first, while they look at it).
-  const winter = preview && new Date(now).getUTCMonth() === 11;
+  // Christmas (1 December to 2 January): the whole city in snow and lights, for everyone.
+  const winter = christmasCity(now);
   /** Starts the cash truck: it drives up near you; the bags go to your gang's door (or the warehouse's). */
   const startTruck = () => {
     const home = (chog?.gang && placeOf(chog.gang)?.door) || placeOf('training')!.door;

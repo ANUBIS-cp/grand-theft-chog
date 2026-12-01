@@ -58,3 +58,15 @@ describe('the judging cycle', () => {
     expect(nextBloodMoon(ENCORE.to)).toBeNull();
   });
 });
+
+describe('christmas', () => {
+  it('dresses the city from 1 December to 2 January, every year', async () => {
+    const { christmasCity } = await import('./season.ts');
+    expect(christmasCity(Date.UTC(2026, 10, 30, 23, 59))).toBe(false);
+    expect(christmasCity(Date.UTC(2026, 11, 1))).toBe(true);
+    expect(christmasCity(Date.UTC(2026, 11, 25, 12))).toBe(true);
+    expect(christmasCity(Date.UTC(2027, 0, 1, 23))).toBe(true);
+    expect(christmasCity(Date.UTC(2027, 0, 2))).toBe(false);
+    expect(christmasCity(Date.UTC(2027, 11, 10))).toBe(true);
+  });
+});
