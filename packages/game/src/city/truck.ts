@@ -37,9 +37,14 @@ export const BAGS = {
   cash: 125,
   /** How close you must get to scoop one up. */
   grab: 0.8,
-  /** Each bag carried slows you by this share of your speed, down to `slowest`. */
-  slowPer: 0.025,
-  slowest: 0.62,
+  /**
+   * Each bag carried slows you by this share of your speed, down to `slowest`. Like Pac-Man eating dots on
+   * level 1 (a little slower than the ghosts while he eats, faster when he doesn't): up to 7 bags you still
+   * outrun the guards (3.85 tiles a second); with all 12 they're about 4% quicker than you, so greed is a gamble
+   * you can win with a good line home, not a sure catch (was 2.5% a bag: a full load left them 31% quicker).
+   */
+  slowPer: 0.01,
+  slowest: 0.88,
 };
 
 export const carrySpeed = (bags: number) => Math.max(BAGS.slowest, 1 - bags * BAGS.slowPer);

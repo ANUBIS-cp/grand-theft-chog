@@ -770,7 +770,8 @@ export const CityView = forwardRef<CityHandle, Props>(function CityView(props, r
             const t = Date.now();
             if (cp.carried > 0 && Math.hypot(s.x - cp.home.x, s.y - cp.home.y) < 1.4) finish('home');
             else if (t > cp.until) finish('time');
-            else if (t - cp.guardsAt > 1800 && !p.paused && stepCops(cp.guards, s, cp.home, dt))
+            // The same head start as a getaway from a vault (HEAD_START, 3 s) before they run.
+            else if (t - cp.guardsAt > HEAD_START * 1000 && !p.paused && stepCops(cp.guards, s, cp.home, dt))
               finish('caught');
             for (const k of cp.guards)
               truckCops.push({

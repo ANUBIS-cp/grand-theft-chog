@@ -95,6 +95,9 @@ describe('the cash truck', () => {
     // With a few bags you still outrun the guards; with the lot you don't.
     expect(WALK_SPEED * carrySpeed(2)).toBeGreaterThan(3.85);
     expect(WALK_SPEED * carrySpeed(BAGS.count)).toBeLessThan(3.85);
+    // A full load is a gamble, never a sure catch: the guards are at most 5% quicker than you.
+    expect(WALK_SPEED * carrySpeed(BAGS.count)).toBeGreaterThan(3.85 * 0.95);
+    expect(WALK_SPEED * carrySpeed(7)).toBeGreaterThan(3.85);
   });
 
   it('the preview truck starts near you and comes your way', () => {
