@@ -64,6 +64,8 @@ export type HeistError =
   | 'live'
   | 'locked'
   | 'no-lock'
+  // The cash truck: more bags than one truck carries
+  | 'too-many'
   // $CHOG burns
   | 'no-chog'
   | 'bad-line'

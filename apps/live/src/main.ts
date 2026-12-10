@@ -19,6 +19,7 @@ import { chatHistory, say } from './chat.ts';
 import { chasesNow, copPositions, startChase, stepChases } from './getaway.ts';
 import { pollWanted, pumpkinsNow, stepPumpkins, stepWanted, wantedNow, wantedSafeNow } from './hunts.ts';
 import { raidCount, raidHello, type RaidHandler } from './raids.ts';
+import { bagList, ridingTruck, stepTruckLive, truckGuardPositions, truckHello, truckMsg, truckTick } from './truck.ts';
 import { createServer } from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
 
@@ -220,6 +221,8 @@ wss.on('connection', (ws, req) => {
       send(ws, { t: 'wanted', w: wantedNow() });
       send(ws, { t: 'wanted-safe', why: wantedSafeNow() });
       send(ws, { t: 'chat', msgs: chatHistory(p.gang) });
+      // The cash truck, or that there's none (a page that was here before a restart may still think there is).
+      send(ws, truckHello() ?? { t: 'tk-none' });
       if (p.chog !== null) broadcast({ t: 'join', p: info(p) }, p.id);
       // A stroller that is now being played leaves the street.
       if (p.chog !== null && strolling.some((s) => s.chog === p.chog)) broadcast({ t: 'leave', id: -p.chog });
@@ -228,6 +231,8 @@ wss.on('connection', (ws, req) => {
     if (++me.burst > 40) return;
     if (msg.t === 'mv') {
       if (typeof msg.x !== 'number' || typeof msg.y !== 'number') return;
+      // On the back of the cash truck you go where it goes (this server moves you).
+      if (ridingTruck(me.id)) return;
       let { x, y } = msg as { x: number; y: number };
       if (!Number.isFinite(x) || !Number.isFinite(y)) return;
       // Positions come rounded to 0.01, which can put you a hair inside a tree or wall you're pressed
@@ -252,6 +257,17 @@ wss.on('connection', (ws, req) => {
         me.y = at.y;
         send(ws, { t: 'fix', x: me.x, y: me.y });
       }
+    } else if (msg.t === 'tk-on' || msg.t === 'tk-open' || msg.t === 'tk-off') {
+      const p = me;
+      truckMsg(
+        p,
+        msg.t,
+        now,
+        (m) => send(ws, m),
+        (x, y) => send(ws, { t: 'fix', x, y }),
+        broadcast,
+      );
+      p.lastMove = now;
     } else if (msg.t === 'say') {
       // Chat: the city room goes to everyone, a gang room only to that gang.
       const m = say(me, msg.room, msg.text, now, msg.sticker);
@@ -286,6 +302,12 @@ wss.on('connection', (ws, req) => {
 setInterval(() => {
   const now = Date.now();
   refreshStrollers(now);
+  stepTruckLive(TICK_MS / 1000, now, players, broadcast, (id, x, y) => {
+    const p = players.get(id);
+    if (!p) return;
+    p.lastMove = now;
+    send(p.ws, { t: 'fix', x, y });
+  });
   const busy = playing();
   const d: number[] = [];
   for (const s of strolling) {
@@ -317,7 +339,15 @@ setInterval(() => {
     const p = players.get(h.id);
     if (p) send(p.ws, msg);
   });
-  if (players.size) broadcast({ t: 's', n: seen().length, d, c: copPositions() });
+  const k = truckTick();
+  if (players.size)
+    broadcast({
+      t: 's',
+      n: seen().length,
+      d,
+      c: copPositions().concat(truckGuardPositions()),
+      ...(k ? { k, b: bagList() } : {}),
+    });
 }, TICK_MS);
 
 // Today's Most Wanted, from the web app.

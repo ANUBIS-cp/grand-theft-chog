@@ -339,6 +339,26 @@ export const pumpkins = pgTable('pumpkins', {
   at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+/**
+ * The winter cash truck (December): bags a Chog carried home off one truck, paid into its gang's vault. A Chog
+ * can go back for more, so each trip home is its own row.
+ */
+export const truckHauls = pgTable(
+  'truck_hauls',
+  {
+    /** Which truck (every 3 hours: see truckSlot in packages/game/src/city/truck.ts). */
+    slot: integer('slot').notNull(),
+    chogId: integer('chog_id').notNull(),
+    /** That Chog's first, second... trip home off this truck. */
+    trip: integer('trip').notNull(),
+    gang: text('gang').$type<GangId>().notNull(),
+    bags: integer('bags').notNull(),
+    cash: integer('cash').notNull(),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.slot, t.chogId, t.trip] })],
+);
+
 /** Most Wanted: one per game day, yesterday's best robber, and who claimed the bounty. */
 export const mostWanted = pgTable('most_wanted', {
   day: integer('day').primaryKey(),

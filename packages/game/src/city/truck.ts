@@ -1,4 +1,6 @@
+import { christmasCity } from '../season.ts';
 import { BH, BW, CITY, COLS, Ground, ROAD, ROWS, groundAt, type City } from './map.ts';
+import { seeded } from './police.ts';
 
 // The winter cash truck: an armoured truck full of cash bags drives a long route through the city. You catch
 // it (it's faster than you on a straight road, so you cut it off at a corner), jump on the back, pick the lock
@@ -108,7 +110,7 @@ export function truckRoute(
   start: Node,
   rand: () => number,
   legs = 30,
-  opts: { toward?: Node; stayNear?: Pt; city?: City } = {},
+  opts: { toward?: Node; stayNear?: Pt; city?: City; exit?: boolean } = {},
 ): TruckRoute {
   const city = opts.city ?? CITY;
   const nodes: Node[] = [start];
@@ -142,6 +144,18 @@ export function truckRoute(
       }
       next = best;
     }
+    nodes.push(next);
+    prev = at;
+    at = next;
+  }
+  // Leaving town: on to the nearest edge of the city, so it drives off the map rather than vanishing.
+  const edgeGap = (n: Node) => Math.min(n.c, n.r, COLS - n.c, ROWS - n.r);
+  for (let i = 0; opts.exit && edgeGap(at) > 0 && i < 12; i++) {
+    const options = NEXT.map((d) => ({ c: at.c + d.c, r: at.r + d.r })).filter(
+      (n) => drivable(at, n, city) && !(prev && n.c === prev.c && n.r === prev.r),
+    );
+    const next = options.sort((a, b) => edgeGap(a) - edgeGap(b))[0];
+    if (!next) break;
     nodes.push(next);
     prev = at;
     at = next;
@@ -413,4 +427,42 @@ export function previewRoute(me: Pt, rand: () => number, city: City = CITY): Tru
     (n) => Math.abs(n.c - here.c) + Math.abs(n.r - here.r) === 1 && drivable(start, n, city),
   );
   return truckRoute(start, rand, 34, { toward, stayNear: me, city });
+}
+
+// The live cash truck (December): one truck, the same for everyone in the city, run by the live server.
+
+/** It rolls into town every 3 hours on the hour (00:00, 03:00 ... 21:00 UTC), all through the Christmas city. */
+export const TRUCK_EVERY = 3 * 60 * 60_000;
+/** How many roads it drives before it heads out of town: about ten minutes. */
+export const LIVE_LEGS = 150;
+/** Robbed, it stands with its doors open for at most this long, then the bags left on the street are gone (ms). */
+export const TRUCK_PARKED_MS = 150_000;
+/** The shortest time anyone could pick its lock in (ms): three pins, about half a second each at best. */
+export const LOCK_MIN_MS = 1800;
+
+/** Which truck (its number): the one due at or before `t`. */
+export const truckSlot = (t: number) => Math.floor(t / TRUCK_EVERY);
+/** When truck number `slot` rolls in (ms). */
+export const truckDue = (slot: number) => slot * TRUCK_EVERY;
+/** Trucks come while the city is dressed for Christmas (1 December to 2 January). */
+export const truckSeason = (slot: number) => christmasCity(truckDue(slot));
+/** The next truck due after `t` (its number), or null when no more are coming this season. */
+export function nextTruck(t: number): number | null {
+  const slot = truckSlot(t) + 1;
+  return truckSeason(slot) ? slot : null;
+}
+
+/**
+ * Truck number `slot`'s route: it comes in from the edge of town, wanders the streets for about ten minutes and
+ * drives off the far side. Worked out from its number alone, so the server and every screen agree on it.
+ */
+export function liveRoute(slot: number, city: City = CITY): TruckRoute {
+  const rand = seeded(slot * 7919 + 17);
+  const edge: Node[] = [];
+  for (let c = 0; c <= COLS; c++)
+    for (let r = 0; r <= ROWS; r++) if (c === 0 || r === 0 || c === COLS || r === ROWS) edge.push({ c, r });
+  const start = edge[Math.floor(rand() * edge.length)]!;
+  const ways = NEXT.map((d) => ({ c: start.c + d.c, r: start.r + d.r })).filter((n) => drivable(start, n, city));
+  const inward = ways.find((n) => n.c > 0 && n.r > 0 && n.c < COLS && n.r < ROWS);
+  return truckRoute(start, rand, LIVE_LEGS, { toward: inward ?? ways[0], city, exit: true });
 }

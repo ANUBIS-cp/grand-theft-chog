@@ -1,5 +1,6 @@
 import { GANGS, displayName, getChog } from '@chog-city/data';
 import { BLOOD_MOON_BONUS, dayStart, isJudging, nextBloodMoon } from '@chog-city/game';
+import { BAGS, nextTruck, truckDue } from '@chog-city/game/city';
 import { pumpkinTally, wantedToday } from '@chog-city/server';
 import { heistChogs, mostWanted } from '@chog-city/server/db';
 import { eq } from 'drizzle-orm';
@@ -11,6 +12,9 @@ export const dynamic = 'force-dynamic';
 const money = (n: number) => `$${n.toLocaleString('en-US')}`;
 const name = (id: number) => (getChog(id) ? displayName(getChog(id)!) : `Chog ${id}`);
 const MIN = 60_000;
+/** The cash truck's launch post goes out once, until this time (so a bot that was down doesn't post it late). */
+const TRUCK_LAUNCH_UNTIL = Date.UTC(2026, 11, 12);
+const hhmm = (t: number) => new Date(t).toISOString().slice(11, 16);
 
 /**
  * What the city wants to tell the Telegram group right now, each with an id so it's posted once: the Blood Moon
@@ -52,6 +56,19 @@ export async function GET() {
       });
     }
   }
+
+  // The cash truck (December): the launch, once; then each truck 10 minutes before it rolls in.
+  const truck = nextTruck(now);
+  if (truck !== null && now < TRUCK_LAUNCH_UNTIL)
+    out.push({
+      id: 'truck-launch-2026',
+      text: `🎄🚚 Christmas has come to Grand Theft Chog.\n\nThe city is under snow and lights until 2 January, and an armoured cash truck now drives through town every 3 hours, on the hour (00:00, 03:00, 06:00 ... UTC).\n\nCatch it at a corner, jump on the back and pick the lock: its ${BAGS.count} bags spill onto the street. Grab what you can carry and run them to your gang's door before the guards catch you. $${BAGS.cash} a bag goes into your gang's vault.\n\nNext truck: ${hhmm(truckDue(truck))} UTC.\n\n${base}`,
+    });
+  if (truck !== null && now >= truckDue(truck) - 10 * MIN)
+    out.push({
+      id: `truck-soon-${truck}`,
+      text: `🚚 The cash truck rolls into town in ${Math.max(1, Math.ceil((truckDue(truck) - now) / MIN))} minutes (${hhmm(truckDue(truck))} UTC).\n\nCatch it at a corner, jump on the back and pick the lock. ${BAGS.count} bags, $${BAGS.cash} each into your gang's vault if you get them home.\n\n${base}`,
+    });
 
   // Most Wanted: announced in the day's first three hours; caught, within half an hour.
   const w = await wantedToday(d, now);

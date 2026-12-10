@@ -42,7 +42,7 @@ import { SkillIcon } from '@/components/skill-icons';
 import { cn } from '@/lib/cn';
 import { RaidAlerts } from './raid-alerts';
 import { SeasonBoard } from './season-board';
-import { TruckHud, type TruckStage } from './truck-hud';
+import { TruckHud, TruckPill, nextTruckAt, type TruckStage } from './truck-hud';
 import { possessive } from '@/lib/possessive';
 import { useDragClose } from '@/components/ui/use-drag-close';
 import { chogImage } from '@/lib/images';
@@ -674,8 +674,12 @@ export function CityApp() {
   const chog = chogs.find((c) => c.id === picked) ?? chogs[0] ?? null;
   // Once per device, a holder who hasn't turned raid alerts on gets one quiet suggestion, after a while in the city.
   const [alertNudge, setAlertNudge] = useState(false);
-  /** The winter cash truck (a preview for the owner's wallet): where you are in it. */
+  /** The winter cash truck: where you are in it (the live one, or the owner's practice run). */
   const [truck, setTruck] = useState<TruckStage | null>(null);
+  /** That's the live truck (everyone's, paid), not the practice run. */
+  const [truckLive, setTruckLive] = useState(false);
+  /** The live truck is in town right now. */
+  const [truckInTown, setTruckInTown] = useState(false);
   // New things (raid alerts, the season tab) are the owner's to try first; everyone gets them once the owner says so.
   // Local testing sees the previews too (nobody else's wallet can sign in there).
   const [local, setLocal] = useState(false);
@@ -688,6 +692,7 @@ export function CityApp() {
   const startTruck = () => {
     const home = (chog?.gang && placeOf(chog.gang)?.door) || placeOf('training')!.door;
     setSheet(null);
+    setTruckLive(false);
     setTruck({ at: 'chase', near: false });
     view.current?.cashTruck(home);
     setBanner({
@@ -1609,6 +1614,81 @@ export function CityApp() {
         }}
         guide={practiced || clean ? null : placeOf('training')!.door}
         onTruck={(e) => {
+          // The live truck can be robbed by a Chog in a gang that isn't in jail.
+          const canRob = !!chog?.gang && !(chog.jailedUntil && chog.jailedUntil > Date.now());
+          const live = truckLive || !truck;
+          if (e.kind === 'arrived') {
+            setTruckInTown(true);
+            if (canRob && live) {
+              setTruckLive(true);
+              setTruck((t) =>
+                t && t.at !== 'end' ? t : e.opened ? { at: 'loot', bags: 0 } : { at: 'chase', near: false },
+              );
+            }
+            setBanner({
+              id: `tk${Date.now()}`,
+              title: e.opened ? 'The cash truck’s been cracked!' : 'The cash truck is in town!',
+              line: !canRob
+                ? 'Holders rob it: get a Chog in a gang to join in.'
+                : e.opened
+                  ? 'Its bags are on the street. Follow the gold arrow, grab some and run them home.'
+                  : 'Follow the gold arrow. It’s faster than you on a straight road: catch it at a corner and jump on the back.',
+              tone: 'alarm',
+              long: true,
+            });
+            return;
+          }
+          if (e.kind === 'left') {
+            setTruckInTown(false);
+            if (!truckLive) return;
+            if (truck?.at === 'riding') setTruck({ at: 'end', outcome: 'gone', bags: 0 });
+            else if (truck?.at === 'chase' || (truck?.at === 'loot' && truck.bags === 0)) setTruck(null);
+            if (!e.robbed && truck?.at !== 'riding')
+              setBanner({
+                id: `tl${Date.now()}`,
+                title: 'The cash truck got away',
+                line: `Nobody cracked it. The next one comes at ${nextTruckAt(Date.now())}.`,
+                tone: 'lose',
+              });
+            return;
+          }
+          if (e.kind === 'refused') {
+            const why: Record<string, [string, string]> = {
+              far: ['Not close enough', 'Get right behind its back doors, then jump.'],
+              opened: ['Too late to ride', 'Someone already has the doors open: grab the bags!'],
+              'no-chog': ['Holders only', 'You need a Chog in a gang to rob the truck.'],
+              jail: ['You’re in jail', 'Sit it out: the next truck comes in 3 hours.'],
+              gone: ['It’s gone', 'The truck has left town.'],
+            };
+            const [title, line] = why[e.why] ?? ['Not now', 'Try again in a moment.'];
+            setBanner({ id: `tr${Date.now()}`, title, line, tone: 'lose' });
+            return;
+          }
+          if (e.kind === 'haul') {
+            setBanner({
+              id: `th${Date.now()}`,
+              title: `${e.name} got ${money(e.cash)} home`,
+              line: `Off the cash truck, into ${GANGS[e.gang].name}’s vault.`,
+              tone: 'win',
+            });
+            return;
+          }
+          if (e.kind === 'open' && e.by) {
+            if (canRob && live) {
+              setTruckLive(true);
+              setTruck((t) => (t?.at === 'loot' ? t : { at: 'loot', bags: 0 }));
+            }
+            siren.current?.unlocked();
+            setBanner({
+              id: `to${Date.now()}`,
+              title: `${e.by.name} cracked the truck!`,
+              line: canRob
+                ? 'Its bags are all over the street. Grab some and run them to your gang’s door.'
+                : `${GANGS[e.by.gang].name} got the doors open. Its bags are all over the street.`,
+              tone: 'alarm',
+            });
+            return;
+          }
           if (e.kind === 'near' || e.kind === 'far') setTruck({ at: 'chase', near: e.kind === 'near' });
           else if (e.kind === 'on') setTruck({ at: 'riding' });
           else if (e.kind === 'thrown') {
@@ -1637,6 +1717,7 @@ export function CityApp() {
               tone: 'win',
             });
           } else if (e.kind === 'guards') {
+            if (truck?.at !== 'loot') return;
             siren.current?.alarmOn();
             setBanner({
               id: `tg${Date.now()}`,
@@ -1744,6 +1825,21 @@ export function CityApp() {
             <MusicButton />
           </div>
           {moon && <MoonPill moon={moon} now={sNow} preview={previewing} onOpen={() => setMoonCard(true)} />}
+          {winter && !moon && (
+            <TruckPill
+              now={sNow}
+              inTown={truckInTown}
+              onOpen={() =>
+                setBanner({
+                  id: `tp${Date.now()}`,
+                  title: truckInTown ? 'The cash truck is in town' : 'The cash truck',
+                  line: 'Every 3 hours on the hour (UTC) it drives through the city. Catch it at a corner, jump on the back and pick the lock: 12 bags, $125 each into your gang’s vault if you get them home before the guards catch you.',
+                  tone: 'alarm',
+                  long: true,
+                })
+              }
+            />
+          )}
         </div>
       </div>
 
@@ -1944,32 +2040,33 @@ export function CityApp() {
         </div>
       )}
 
-      {preview && !truck && !notice && !sheet && !alertNudge && !heistScreen && (
+      {preview && !truck && !truckInTown && !notice && !sheet && !alertNudge && !heistScreen && (
         <div className="pointer-events-none absolute inset-x-0 top-[calc(max(0.75rem,env(safe-area-inset-top))+64px)] z-40 flex justify-center px-4">
           <button
             onClick={startTruck}
             className="glass press pointer-events-auto flex items-center gap-2 rounded-full py-1.5 pl-1.5 pr-4 text-[14px] font-semibold"
           >
             <img src="/art/truck/truck.webp" alt="" className="h-8 w-8 rotate-90 object-contain" />
-            <span>Winter preview: the cash truck</span>
+            <span>Practice: the cash truck</span>
           </button>
         </div>
       )}
       {truck && (
         <TruckHud
           stage={truck}
+          live={truckLive}
           turning={() => view.current?.truckTurning() ?? 0}
           onJump={() => view.current?.truckJump()}
           onPicked={() => view.current?.truckOpen()}
           onThrown={() => view.current?.truckThrown()}
           onAgain={startTruck}
           onDone={() => {
-            view.current?.truckStop();
+            if (!truckLive) view.current?.truckStop();
             setTruck(null);
           }}
         />
       )}
-      {alertNudge && !notice && !sheet && (
+      {alertNudge && !notice && !sheet && !truck && (
         <div className="pointer-events-none absolute inset-x-0 top-[calc(max(0.75rem,env(safe-area-inset-top))+64px)] z-40 flex justify-center px-4">
           <div className="glass pointer-events-auto flex items-center gap-3 rounded-full py-1.5 pl-4 pr-1.5 text-[14px] font-semibold">
             <span>🔔 Get a ping when someone robs your vault</span>

@@ -8,14 +8,19 @@ import {
   blinker,
   carrySpeed,
   dropBag,
+  liveRoute,
   newTruck,
+  nextTruck,
   poseAt,
   previewRoute,
   rearOf,
   slam,
   stepBags,
   stepTruck,
+  truckDue,
   truckRoute,
+  truckSeason,
+  truckSlot,
 } from './truck.ts';
 
 const onRoad = (x: number, y: number) => {
@@ -110,5 +115,48 @@ describe('the cash truck', () => {
       const later = poseAt(r, 15);
       expect(Math.hypot(later.x - me.x, later.y - me.y)).toBeLessThan(d0 + 1);
     }
+  });
+});
+
+describe('the live cash truck', () => {
+  const edge = (x: number, y: number) =>
+    x < 4 || y < 4 || x > CITY.w - 4 || y > CITY.h - 4;
+
+  it('is the same truck on every screen, comes in from the edge and drives off the far side', () => {
+    for (let slot = 164_000; slot < 164_030; slot++) {
+      const a = liveRoute(slot);
+      const b = liveRoute(slot);
+      expect(a.length).toBe(b.length);
+      expect(a.pts[40]).toEqual(b.pts[40]);
+      for (const p of a.pts) expect(onRoad(p.x, p.y)).toBe(true);
+      const first = a.pts[0]!;
+      const last = a.pts[a.pts.length - 1]!;
+      expect(edge(first.x, first.y)).toBe(true);
+      expect(edge(last.x, last.y)).toBe(true);
+    }
+  });
+
+  it('stays in town about ten minutes', () => {
+    for (let slot = 164_000; slot < 164_012; slot++) {
+      const t = newTruck(liveRoute(slot));
+      let secs = 0;
+      while (t.state !== 'gone' && secs < 3600) {
+        stepTruck(t, 0.1);
+        secs += 0.1;
+      }
+      expect(secs).toBeGreaterThan(7 * 60);
+      expect(secs).toBeLessThan(14 * 60);
+    }
+  });
+
+  it('comes every 3 hours on the hour, only while the city is dressed for Christmas', () => {
+    const dec10 = Date.UTC(2026, 11, 10, 13, 20);
+    const slot = truckSlot(dec10);
+    expect(new Date(truckDue(slot)).toISOString()).toBe('2026-12-10T12:00:00.000Z');
+    expect(new Date(truckDue(nextTruck(dec10)!)).toISOString()).toBe('2026-12-10T15:00:00.000Z');
+    expect(truckSeason(truckSlot(Date.UTC(2026, 11, 1, 0, 0)))).toBe(true);
+    expect(truckSeason(truckSlot(Date.UTC(2027, 0, 1, 21, 0)))).toBe(true);
+    expect(nextTruck(Date.UTC(2027, 0, 1, 22, 0))).toBe(null);
+    expect(truckSeason(truckSlot(Date.UTC(2026, 10, 30, 22, 0)))).toBe(false);
   });
 });

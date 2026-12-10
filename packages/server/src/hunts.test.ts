@@ -5,7 +5,17 @@ import { eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { gangVaults, heistRuns, type Db } from './db/index.ts';
 import { HeistRefused, heistRecord, setGang, vaultCash } from './heists.ts';
-import { WANTED_BONUS, bountyFor, claimPumpkin, pumpkinTally, tagWanted, wantedBonus, wantedToday } from './hunts.ts';
+import {
+  WANTED_BONUS,
+  bountyFor,
+  claimPumpkin,
+  claimTruck,
+  pumpkinTally,
+  tagWanted,
+  truckRobbed,
+  wantedBonus,
+  wantedToday,
+} from './hunts.ts';
 import { setOwners } from './ownership.ts';
 import { testDb } from './test-db.ts';
 
@@ -132,5 +142,39 @@ describe('most wanted', () => {
     ).toBe('too-late');
     expect((await tagWanted(db, { day: DAY, chog: lazoorChog, by: mcgaChog, now: NOW })).bounty).toBe(1200);
     expect(dayOf(NOW)).toBe(DAY);
+  });
+});
+
+describe('the cash truck pays', () => {
+  const cash = async (g: 'lazoor' | 'mcga') =>
+    (await db.select().from(gangVaults).where(eq(gangVaults.gang, g)))[0]!.cash;
+  const haul = (chog: number, gang: 'lazoor' | 'mcga', trip: number, bags: number, slot = 9) =>
+    claimTruck(db, { slot, chog, trip, gang, bags, now: NOW });
+
+  it('$125 a bag into the gang that carried it home, once per trip, and every trip counts', async () => {
+    expect(await truckRobbed(db, 9)).toBe(false);
+    expect(await haul(lazoorChog, 'lazoor', 1, 3)).toEqual({ paid: 375 });
+    // The live server sent it again (a retry): nothing more.
+    expect(await haul(lazoorChog, 'lazoor', 1, 3)).toEqual({ paid: 0 });
+    // Back for more: the second trip pays too.
+    expect(await haul(lazoorChog, 'lazoor', 2, 2)).toEqual({ paid: 250 });
+    expect(await cash('lazoor')).toBe(START_CASH + 625);
+    expect(await truckRobbed(db, 9)).toBe(true);
+  });
+
+  it('never pays out more than the twelve bags one truck carries', async () => {
+    expect(await haul(lazoorChog, 'lazoor', 1, 7)).toEqual({ paid: 875 });
+    expect(await haul(mcgaChog, 'mcga', 1, 5)).toEqual({ paid: 625 });
+    expect(await refused(haul(lazoorMate, 'lazoor', 1, 1))).toBe('too-many');
+    // A new truck carries its own twelve.
+    expect(await haul(lazoorMate, 'lazoor', 1, 1, 10)).toEqual({ paid: 125 });
+    expect(await cash('mcga')).toBe(START_CASH + 625);
+  });
+
+  it('only into the Chog’s own gang, and only sensible numbers', async () => {
+    expect(await refused(haul(lazoorChog, 'mcga', 1, 2))).toBe('no-gang');
+    expect(await refused(haul(lazoorChog, 'lazoor', 1, 13))).toBe('bad-inputs');
+    expect(await refused(haul(lazoorChog, 'lazoor', 0, 2))).toBe('bad-inputs');
+    expect(await cash('lazoor')).toBe(START_CASH);
   });
 });

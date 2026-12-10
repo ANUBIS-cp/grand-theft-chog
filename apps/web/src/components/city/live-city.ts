@@ -1,5 +1,13 @@
 import type { GangId } from '@chog-city/data';
-import { isEmote, type Emote } from '@chog-city/game/city';
+import {
+  isEmote,
+  liveRoute,
+  newTruck,
+  stepBags,
+  type Bag,
+  type Emote,
+  type Truck,
+} from '@chog-city/game/city';
 
 // The browser's side of the live city: one WebSocket, everyone's positions ten times a second, smoothed
 // between updates. Reconnects by itself, with a fresh ticket each time.
@@ -122,6 +130,61 @@ export interface ChatMsg {
   at: number;
 }
 
+/** The winter cash truck, the same for everyone (the live server drives it: apps/live/src/truck.ts). */
+export interface LiveTruck {
+  slot: number;
+  /** Its route (worked out here from its number) and where along it, run on smoothly between updates. */
+  t: Truck;
+  /** The server's latest place along the route, and when it arrived (this page's clock). */
+  srvS: number;
+  srvAt: number;
+  /** Somebody picked the lock: the doors are open. */
+  opened: boolean;
+  /** Who is riding on the back (ids in the people list). */
+  riders: Set<number>;
+  /** The bags on the street. */
+  bags: Bag[];
+  guards: { id: number; chog: number }[];
+  /** Who is carrying bags off it, and how many (by id in the people list). */
+  carriers: Map<number, number>;
+}
+
+export type TruckNews =
+  | { kind: 'new' }
+  | { kind: 'on' | 'off'; id: number }
+  | { kind: 'open'; id: number; chog: number; name: string; gang: GangId }
+  | { kind: 'bag'; id: number; chog: number; n: number; x: number; y: number }
+  | { kind: 'guards' }
+  | {
+      kind: 'end';
+      id: number;
+      chog: number;
+      name: string;
+      gang: GangId;
+      outcome: 'home' | 'caught' | 'time';
+      bags: number;
+      cash: number;
+    }
+  | { kind: 'gone'; robbed: boolean }
+  | { kind: 'no'; why: string };
+
+const TRUCK_STATES = ['driving', 'braking', 'stopped', 'gone'] as const;
+
+/** Bags from the server (id, x, y, vx, vy in hundredths), keeping the ones already here so they don't jump. */
+function readBags(d: number[], had: Bag[]): Bag[] {
+  const out: Bag[] = [];
+  for (let i = 0; i + 5 <= d.length; i += 5) {
+    const id = d[i]!;
+    const b = had.find((x) => x.id === id) ?? { id, x: 0, y: 0, vx: 0, vy: 0, age: 0 };
+    b.x = d[i + 1]! / 100;
+    b.y = d[i + 2]! / 100;
+    b.vx = d[i + 3]! / 100;
+    b.vy = d[i + 4]! / 100;
+    out.push(b);
+  }
+  return out;
+}
+
 interface Info {
   id: number;
   chog: number | null;
@@ -158,6 +221,8 @@ export class LiveCity {
   wanted: Wanted | null = null;
   /** Why today's Most Wanted can't be caught right now (the live server's call), or null. */
   wantedSafe: string | null = null;
+  /** The cash truck, while one is in town. */
+  truck: LiveTruck | null = null;
   /** Your own getaway pass, sent again after a reconnect so the run carries on. */
   private myRun: string | null = null;
   private ws: WebSocket | null = null;
@@ -184,6 +249,8 @@ export class LiveCity {
       wanted?: (w: Wanted | null, got?: WantedGot) => void;
       /** You reached the Most Wanted but couldn't catch them, and why. */
       wantedNo?: (why: string) => void;
+      /** Something happened with the cash truck. */
+      truck?: (e: TruckNews) => void;
     },
   ) {
     queueMicrotask(() => void this.connect());
@@ -250,6 +317,18 @@ export class LiveCity {
       });
   }
 
+  /** The truck's guards, drawn like the police. */
+  private setGuards(list: { id: number; chog: number }[]) {
+    const k = this.truck;
+    if (!k) return;
+    for (const g of k.guards) if (!list.some((x) => x.id === g.id)) this.people.delete(g.id);
+    k.guards = list;
+    for (const g of list) {
+      this.add({ id: g.id, chog: g.chog, name: 'Guard', gang: null, npc: true });
+      this.people.get(g.id)!.cop = true;
+    }
+  }
+
   private message(m: { t: string; [k: string]: unknown }) {
     const now = performance.now();
     switch (m.t) {
@@ -305,6 +384,16 @@ export class LiveCity {
         const due = this.beat + TICK;
         this.beat = Math.abs(now - due) < 150 ? due + (now - due) * 0.1 : now;
         const at = this.beat;
+        const tk = m.k as number[] | undefined;
+        const k = this.truck;
+        if (tk && k && k.slot === tk[0]) {
+          k.srvS = tk[1]! / 100;
+          k.srvAt = now;
+          k.t.v = tk[2]! / 100;
+          k.t.state = TRUCK_STATES[tk[3]!] ?? 'driving';
+          k.t.turning = tk[4]! / 100;
+          k.bags = readBags((m.b as number[] | undefined) ?? [], k.bags);
+        }
         const d = (m.d as number[]).concat((m.c as number[] | undefined) ?? []);
         for (let i = 0; i < d.length; i += 4) {
           const p = this.people.get(d[i]!);
@@ -383,6 +472,106 @@ export class LiveCity {
       case 'say-no':
         this.on.chat?.(null, m.why as string);
         break;
+      case 'tk': {
+        const slot = m.slot as number;
+        const fresh = !this.truck || this.truck.slot !== slot;
+        if (fresh) {
+          if (this.truck) for (const g of this.truck.guards) this.people.delete(g.id);
+          const t = newTruck(liveRoute(slot));
+          this.truck = {
+            slot,
+            t,
+            srvS: 0,
+            srvAt: now,
+            opened: false,
+            riders: new Set(),
+            bags: [],
+            guards: [],
+            carriers: new Map(),
+          };
+        }
+        const k = this.truck!;
+        k.t.s = k.srvS = m.s as number;
+        k.srvAt = now;
+        k.t.v = m.v as number;
+        k.t.state = TRUCK_STATES[m.st as number] ?? 'driving';
+        k.opened = m.opened === true;
+        k.riders = new Set(m.riders as number[]);
+        k.carriers = new Map((m.carriers as { id: number; n: number }[]).map((c) => [c.id, c.n]));
+        k.bags = readBags(m.bags as number[], k.bags);
+        this.setGuards(m.guards as { id: number; chog: number }[]);
+        if (fresh) this.on.truck?.({ kind: 'new' });
+        break;
+      }
+      case 'tk-on':
+      case 'tk-off': {
+        const k = this.truck;
+        const id = m.id as number;
+        if (k) {
+          if (m.t === 'tk-on') k.riders.add(id);
+          else k.riders.delete(id);
+        }
+        this.on.truck?.({ kind: m.t === 'tk-on' ? 'on' : 'off', id });
+        break;
+      }
+      case 'tk-open':
+        if (this.truck) {
+          this.truck.opened = true;
+          this.truck.riders.clear();
+        }
+        this.on.truck?.({
+          kind: 'open',
+          id: m.id as number,
+          chog: m.chog as number,
+          name: m.name as string,
+          gang: m.gang as GangId,
+        });
+        break;
+      case 'tk-bag': {
+        const k = this.truck;
+        const b = k?.bags.find((x) => x.id === m.bag);
+        if (k) {
+          k.bags = k.bags.filter((x) => x.id !== m.bag);
+          k.carriers.set(m.id as number, m.n as number);
+        }
+        this.on.truck?.({
+          kind: 'bag',
+          id: m.id as number,
+          chog: m.chog as number,
+          n: m.n as number,
+          x: b?.x ?? NaN,
+          y: b?.y ?? NaN,
+        });
+        break;
+      }
+      case 'tk-guards':
+        this.setGuards(m.cops as { id: number; chog: number }[]);
+        this.on.truck?.({ kind: 'guards' });
+        break;
+      case 'tk-end':
+        this.truck?.carriers.delete(m.id as number);
+        this.on.truck?.({ ...(m as unknown as Extract<TruckNews, { kind: 'end' }>), kind: 'end' });
+        break;
+      case 'tk-gone': {
+        const k = this.truck;
+        // The guards stay a moment where they are, then go.
+        if (k) setTimeout(() => k.guards.forEach((g) => this.people.delete(g.id)), 2500);
+        this.truck = null;
+        this.on.truck?.({ kind: 'gone', robbed: m.robbed === true });
+        break;
+      }
+      case 'tk-no':
+        this.on.truck?.({ kind: 'no', why: m.why as string });
+        break;
+      case 'tk-none': {
+        // Back after a lost connection and the truck has gone meanwhile.
+        const k = this.truck;
+        if (!k) break;
+        for (const g of k.guards) this.people.delete(g.id);
+        this.truck = null;
+        this.on.truck?.({ kind: 'gone', robbed: k.opened });
+        break;
+      }
       case 'bye':
         this.stopped = true;
         this.setStatus('elsewhere');
@@ -428,6 +617,25 @@ export class LiveCity {
     this.myRun = pass;
     if (this.ws?.readyState === WebSocket.OPEN && this.you !== null)
       this.ws.send(JSON.stringify({ t: 'run', pass }));
+  }
+
+  /**
+   * Runs the cash truck on between the server's updates (never backwards, unless it's far out), and slides the
+   * bags. Called every frame.
+   */
+  runTruck(now: number, dt: number) {
+    const k = this.truck;
+    if (!k) return;
+    const moving = k.t.state === 'driving' || k.t.state === 'braking';
+    const ahead = moving ? k.t.v * Math.min(0.25, Math.max(0, now - k.srvAt) / 1000) : 0;
+    const want = Math.min(k.t.route.length, k.srvS + ahead);
+    if (want > k.t.s || Math.abs(want - k.t.s) > 3) k.t.s = want;
+    stepBags(k.bags, dt);
+  }
+
+  /** The cash truck: jump on the back, the lock's picked, or you fell off. */
+  truckSend(kind: 'tk-on' | 'tk-open' | 'tk-off') {
+    if (this.ws?.readyState === WebSocket.OPEN && this.you !== null) this.ws.send(JSON.stringify({ t: kind }));
   }
 
   /** Says something, or sends a sticker, in the city room or your gang's. */

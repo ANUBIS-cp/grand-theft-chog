@@ -1,8 +1,9 @@
 import { GANG_IDS, type GangId } from '@chog-city/data';
 import { dayOf } from '@chog-city/game';
+import { BAGS } from '@chog-city/game/city';
 import { JAIL_MS } from '@chog-city/game/heist';
 import { and, desc, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
-import { gangVaults, heistChogs, heistRuns, mostWanted, pumpkins, type Db } from './db/index.ts';
+import { gangVaults, heistChogs, heistRuns, mostWanted, pumpkins, truckHauls, type Db } from './db/index.ts';
 import { HeistRefused } from './heists.ts';
 import { sameOwner } from './ownership.ts';
 
@@ -49,6 +50,67 @@ export async function claimPumpkin(
       .where(eq(gangVaults.gang, p.gang));
     return { paid: cash };
   });
+}
+
+/**
+ * Bags off the winter cash truck that a Chog carried home (the live server's word, signed, apps/live/src/truck.ts):
+ * $125 a bag of new cash into its gang's vault. Each trip home pays once (the live server may send it again), a
+ * Chog can go back for more, and one truck never pays out more than the twelve bags it carries.
+ */
+export async function claimTruck(
+  db: Db,
+  p: { slot: number; chog: number; trip: number; gang: GangId; bags: number; now: number },
+): Promise<{ paid: number }> {
+  const bags = Math.floor(p.bags);
+  if (
+    !Number.isInteger(p.slot) ||
+    p.slot < 0 ||
+    !Number.isInteger(p.trip) ||
+    p.trip < 1 ||
+    p.trip > BAGS.count ||
+    !GANG_IDS.includes(p.gang) ||
+    bags < 1 ||
+    bags > BAGS.count
+  )
+    throw new HeistRefused('bad-inputs');
+  const cash = bags * BAGS.cash;
+  return db.transaction(async (tx) => {
+    const [me] = await tx.select({ gang: heistChogs.gang }).from(heistChogs).where(eq(heistChogs.id, p.chog));
+    if (me?.gang !== p.gang) throw new HeistRefused('no-gang');
+    const [paid] = await tx
+      .select({ n: sql<number>`coalesce(sum(${truckHauls.bags}), 0)::int` })
+      .from(truckHauls)
+      .where(eq(truckHauls.slot, p.slot));
+    if ((paid?.n ?? 0) + bags > BAGS.count) throw new HeistRefused('too-many');
+    const won = await tx
+      .insert(truckHauls)
+      .values({ slot: p.slot, chogId: p.chog, trip: p.trip, gang: p.gang, bags, cash, at: new Date(p.now) })
+      .onConflictDoNothing()
+      .returning({ slot: truckHauls.slot });
+    if (!won.length) return { paid: 0 };
+    await tx
+      .update(gangVaults)
+      .set({ cash: sql`${gangVaults.cash} + ${cash}`, updatedAt: new Date(p.now) })
+      .where(eq(gangVaults.gang, p.gang));
+    return { paid: cash };
+  });
+}
+
+/** A truck that has paid anyone out was robbed (so a live server that restarts doesn't send it round again). */
+export async function truckRobbed(db: Db, slot: number): Promise<boolean> {
+  const [row] = await db.select({ slot: truckHauls.slot }).from(truckHauls).where(eq(truckHauls.slot, slot)).limit(1);
+  return !!row;
+}
+
+/** What one truck paid out: bags, cash and the best haul (for the city's news). */
+export async function truckTally(db: Db, slot: number) {
+  const rows = await db.select().from(truckHauls).where(eq(truckHauls.slot, slot));
+  const best = rows.sort((a, b) => b.bags - a.bags)[0] ?? null;
+  return {
+    bags: rows.reduce((n, r) => n + r.bags, 0),
+    cash: rows.reduce((n, r) => n + r.cash, 0),
+    best: best && { chog: best.chogId, gang: best.gang, bags: best.bags, cash: best.cash },
+  };
 }
 
 export interface WantedToday {

@@ -1,6 +1,6 @@
 'use client';
 
-import { BAGS } from '@chog-city/game/city';
+import { BAGS, nextTruck, truckDue } from '@chog-city/game/city';
 import { HandGrabbing, Truck as TruckIcon } from '@phosphor-icons/react';
 import { useEffect, useRef, useState } from 'react';
 import { Sound } from '@/components/heist/sound';
@@ -18,8 +18,61 @@ export type TruckStage =
 
 const money = (n: number) => `$${n.toLocaleString('en-US')}`;
 
+/** When the next cash truck comes, on this phone's clock ("15:00"), or '' when no more are coming. */
+export function nextTruckAt(now: number): string {
+  const slot = nextTruck(now);
+  return slot === null
+    ? ''
+    : new Date(truckDue(slot)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+const clock = (ms: number) => {
+  const t = Math.max(0, Math.ceil(ms / 1000));
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  const sec = String(t % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
+};
+
+/**
+ * In the corner under the map all through December: how long until the next cash truck, or that it's in town
+ * now. A tap says how it works.
+ */
+export function TruckPill(props: { now: number; inTown: boolean; onOpen: () => void }) {
+  const slot = nextTruck(props.now);
+  if (!props.inTown && slot === null) return null;
+  return (
+    <button
+      onClick={props.onOpen}
+      className={cn(
+        'press pointer-events-auto inline-flex items-center gap-2 rounded-full py-1.5 pl-1.5 pr-3 text-left text-white max-sm:py-1 max-sm:pr-2.5',
+        props.inTown
+          ? 'bg-[linear-gradient(135deg,#3b2a05,#7a5a0c)] shadow-[0_6px_18px_rgba(0,0,0,0.4)] ring-1 ring-inset ring-[#ffd23f]/50'
+          : 'glass',
+      )}
+    >
+      <img src="/art/truck/truck.webp" alt="" className="h-7 w-7 rotate-90 object-contain max-sm:h-6 max-sm:w-6" />
+      <span className="leading-none">
+        <span
+          className={cn(
+            'block font-display text-[12px] tracking-wide max-sm:text-[11px]',
+            props.inTown ? 'text-[#ffd23f]' : 'text-white/70',
+          )}
+        >
+          {props.inTown ? 'CASH TRUCK' : 'Cash truck in'}
+        </span>
+        <span className="mt-0.5 block text-[14px] font-semibold tabular-nums max-sm:text-[13px]">
+          {props.inTown ? 'In town now' : clock(truckDue(slot!) - props.now)}
+        </span>
+      </span>
+    </button>
+  );
+}
+
 export function TruckHud(props: {
   stage: TruckStage;
+  /** The live truck (everyone's, paid into the vault), not the practice run. */
+  live?: boolean;
   /** How hard the truck is turning (-1..1), read every frame: corners shake the lock. */
   turning: () => number;
   onJump: () => void;
@@ -75,18 +128,22 @@ export function TruckHud(props: {
           </div>
         </div>
       )}
-      {stage.at === 'end' && <TruckEnd stage={stage} onAgain={props.onAgain} onDone={props.onDone} />}
+      {stage.at === 'end' && (
+        <TruckEnd stage={stage} live={!!props.live} onAgain={props.onAgain} onDone={props.onDone} />
+      )}
     </>
   );
 }
 
 function TruckEnd(props: {
   stage: Extract<TruckStage, { at: 'end' }>;
+  live: boolean;
   onAgain: () => void;
   onDone: () => void;
 }) {
   const { outcome, bags } = props.stage;
   const won = outcome === 'home';
+  const next = nextTruckAt(Date.now());
   const title = won
     ? `${money(bags * BAGS.cash)} home!`
     : outcome === 'caught'
@@ -95,12 +152,16 @@ function TruckEnd(props: {
         ? 'It got away'
         : 'Too slow';
   const line = won
-    ? `You got ${bags} bag${bags === 1 ? '' : 's'} home. In the real heist that cash goes into your gang’s vault.`
+    ? props.live
+      ? `You got ${bags} bag${bags === 1 ? '' : 's'} home: ${money(bags * BAGS.cash)} into your gang’s vault.`
+      : `You got ${bags} bag${bags === 1 ? '' : 's'} home. In the real heist that cash goes into your gang’s vault.`
     : outcome === 'caught'
       ? 'The guards caught you and took the bags back. Fewer bags, faster legs.'
       : outcome === 'gone'
         ? 'The truck drove out of town. Next time, wait for it at a corner: that’s where it slows down.'
-        : 'The streets are shut. Run the bags home quicker next time.';
+        : props.live
+          ? 'Too slow: the guards got the bags back. Run them home quicker next time.'
+          : 'The streets are shut. Run the bags home quicker next time.';
   return (
     <div className="fixed inset-x-0 bottom-0 z-50 flex justify-center px-4 pb-[max(20px,env(safe-area-inset-bottom))] sm:bottom-6">
       <div className="glass-strong w-full max-w-[420px] animate-[slide-up_380ms_cubic-bezier(.32,.72,0,1)] rounded-[28px] p-5 text-white">
@@ -121,13 +182,19 @@ function TruckEnd(props: {
         </div>
         <p className="mt-3 text-[15px] leading-snug text-white/80">{line}</p>
         <p className="mt-2 text-[12px] text-white/50">
-          Preview: only you see the truck, and nothing is paid.
+          {props.live
+            ? next
+              ? `The next cash truck comes at ${next}.`
+              : 'That was the last cash truck this winter.'
+            : 'Practice: only you see this truck, and nothing is paid.'}
         </p>
         <div className="mt-4 flex gap-2">
-          <button onClick={props.onAgain} className="btn btn-gold press flex-1">
-            <span>Again</span>
-          </button>
-          <button onClick={props.onDone} className="btn btn-glass press flex-1">
+          {!props.live && (
+            <button onClick={props.onAgain} className="btn btn-gold press flex-1">
+              <span>Again</span>
+            </button>
+          )}
+          <button onClick={props.onDone} className={cn('btn press flex-1', props.live ? 'btn-gold' : 'btn-glass')}>
             <span>Done</span>
           </button>
         </div>

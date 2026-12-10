@@ -27,6 +27,7 @@ import {
   stepPatrol,
   stepWalker,
   BAGS,
+  LOCK_MIN_MS,
   TRUCK,
   carrySpeed,
   dropBag,
@@ -59,6 +60,7 @@ import {
   type LiveStatus,
   type Pumpkin,
   type PumpkinGot,
+  type TruckNews,
   type Wanted,
   type WantedGot,
 } from './live-city';
@@ -124,9 +126,18 @@ export interface CityHandle {
 
 /** What happened on the cash truck, for the screen to show. */
 export type TruckEvent =
-  | { kind: 'near' | 'far' | 'on' | 'thrown' | 'open' | 'guards' | 'bumped' }
+  | { kind: 'near' | 'far' | 'on' | 'thrown' | 'guards' | 'bumped' }
+  /** The doors burst open; `by` when somebody else picked the lock (the live truck). */
+  | { kind: 'open'; by?: { name: string; gang: GangId } }
   | { kind: 'bag'; bags: number; cash: number }
-  | { kind: 'end'; outcome: 'home' | 'caught' | 'time' | 'gone'; bags: number; cash: number };
+  | { kind: 'end'; outcome: 'home' | 'caught' | 'time' | 'gone'; bags: number; cash: number }
+  /** The live truck: it rolled into town (or was already there when you came), or it's gone. */
+  | { kind: 'arrived'; opened: boolean }
+  | { kind: 'left'; robbed: boolean }
+  /** The live truck: the server wouldn't let you on, and why. */
+  | { kind: 'refused'; why: string }
+  /** The live truck: somebody else carried bags home. */
+  | { kind: 'haul'; name: string; gang: GangId; cash: number };
 
 interface TruckRun {
   t: Truck;
@@ -312,6 +323,10 @@ export const CityView = forwardRef<CityHandle, Props>(function CityView(props, r
     practice: null as { cops: Cop[]; home: { x: number; y: number }; started: number; until: number } | null,
     /** The winter cash truck, run here in the browser (a preview: nothing is paid). */
     cash: null as TruckRun | null,
+    /** The live cash truck: you're right behind its back doors, and when the server put you on the back. */
+    tkNear: false,
+    tkOnAt: 0,
+    tkBumpedAt: 0,
   });
 
   const jailedNow = props.me.jail !== null && props.me.jail > Date.now();
@@ -386,7 +401,12 @@ export const CityView = forwardRef<CityHandle, Props>(function CityView(props, r
     },
     truckJump() {
       const c = state.current.cash;
-      if (!c || c.phase !== 'chase' || !c.near) return;
+      // The live truck: ask the server (it says 'on' when you're on).
+      if (!c) {
+        if (state.current.tkNear) state.current.net?.truckSend('tk-on');
+        return;
+      }
+      if (c.phase !== 'chase' || !c.near) return;
       c.phase = 'riding';
       c.near = false;
       if (state.current.r) state.current.r.truck.riding = true;
@@ -395,7 +415,14 @@ export const CityView = forwardRef<CityHandle, Props>(function CityView(props, r
     truckThrown() {
       const s = state.current;
       const c = s.cash;
-      if (!c || c.phase !== 'riding') return;
+      if (!c) {
+        // The live truck: the server puts you down beside it.
+        s.net?.truckSend('tk-off');
+        s.ramp = 0;
+        live.current.onTruck?.({ kind: 'thrown' });
+        return;
+      }
+      if (c.phase !== 'riding') return;
       c.phase = 'chase';
       if (s.r) s.r.truck.riding = false;
       // Off the back and into the snow, a step to the side of the lane.
@@ -410,7 +437,13 @@ export const CityView = forwardRef<CityHandle, Props>(function CityView(props, r
     truckOpen() {
       const s = state.current;
       const c = s.cash;
-      if (!c || c.phase !== 'riding') return;
+      if (!c) {
+        // The live truck: tell the server (no sooner than it believes anyone could pick three pins).
+        const wait = Math.max(0, s.tkOnAt + LOCK_MIN_MS + 150 - performance.now());
+        setTimeout(() => state.current.net?.truckSend('tk-open'), wait);
+        return;
+      }
+      if (c.phase !== 'riding') return;
       c.phase = 'loot';
       slam(c.t);
       if (s.r) {
@@ -425,7 +458,7 @@ export const CityView = forwardRef<CityHandle, Props>(function CityView(props, r
       live.current.onTruck?.({ kind: 'open' });
     },
     truckTurning() {
-      return state.current.cash?.t.turning ?? 0;
+      return state.current.cash?.t.turning ?? state.current.net?.truck?.t.turning ?? 0;
     },
     truckStop() {
       const s = state.current;
@@ -501,8 +534,41 @@ export const CityView = forwardRef<CityHandle, Props>(function CityView(props, r
       },
       wanted: (w, got) => live.current.onWanted?.(w, got),
       wantedNo: (why) => live.current.onWantedNo?.(why),
+      truck: (e) => truckNews(e),
     });
     s.net = net;
+    /** The live cash truck's news, for the screen (yours) and the renderer (everyone's). */
+    function truckNews(e: TruckNews) {
+      const ev = live.current.onTruck;
+      const mine = (id: number) => id === net.you;
+      const r = s.r;
+      if (e.kind === 'new') {
+        if (r) r.truck.openAt = net.truck?.opened ? performance.now() - 5000 : 0;
+        ev?.({ kind: 'arrived', opened: !!net.truck?.opened });
+      } else if (e.kind === 'on' && mine(e.id)) {
+        s.tkOnAt = performance.now();
+        s.tkNear = false;
+        s.path = [];
+        s.target = null;
+        ev?.({ kind: 'on' });
+      } else if (e.kind === 'open') {
+        if (r) r.truck.openAt = performance.now();
+        ev?.(mine(e.id) ? { kind: 'open' } : { kind: 'open', by: { name: e.name, gang: e.gang } });
+      } else if (e.kind === 'bag') {
+        if (r && Number.isFinite(e.x)) r.truck.grabbed(e, `+$${BAGS.cash}`, performance.now());
+        if (mine(e.id) || e.chog === live.current.me.chog)
+          ev?.({ kind: 'bag', bags: e.n, cash: e.n * BAGS.cash });
+      } else if (e.kind === 'guards') ev?.({ kind: 'guards' });
+      else if (e.kind === 'end') {
+        if (mine(e.id) || e.chog === live.current.me.chog)
+          ev?.({ kind: 'end', outcome: e.outcome, bags: e.bags, cash: e.cash });
+        else if (e.outcome === 'home') ev?.({ kind: 'haul', name: e.name, gang: e.gang, cash: e.cash });
+      } else if (e.kind === 'gone') {
+        s.tkNear = false;
+        r?.truck.reset();
+        ev?.({ kind: 'left', robbed: e.robbed });
+      } else if (e.kind === 'no') ev?.({ kind: 'refused', why: e.why });
+    }
     const t = setInterval(() => live.current.onLive(net.status, net.online), 2000);
     return () => {
       clearInterval(t);
@@ -618,8 +684,12 @@ export const CityView = forwardRef<CityHandle, Props>(function CityView(props, r
 
       // Your Chog. Carrying the truck's cash bags slows you down, and on the back of the truck you go where it goes.
       const cp = s.cash;
-      const heavy = cp ? carrySpeed(cp.carried) : 1;
-      const riding = cp?.phase === 'riding';
+      // The live cash truck (the preview, when it's running, takes its place on this screen).
+      const lt = cp ? null : (s.net?.truck ?? null);
+      const you = s.net?.you ?? null;
+      const myBags = lt && you !== null ? (lt.carriers.get(you) ?? 0) : 0;
+      const heavy = carrySpeed(cp ? cp.carried : myBags);
+      const riding = cp?.phase === 'riding' || (!!lt && you !== null && lt.riders.has(you));
       if (riding) {
         s.path = [];
         s.target = null;
@@ -790,6 +860,64 @@ export const CityView = forwardRef<CityHandle, Props>(function CityView(props, r
           if (cp.carried > 0) truckGoal = cp.home;
         }
       }
+      // The live cash truck: the server drives it; here it runs on smoothly, carries you while you ride, and the
+      // gold arrow points at it, then at the nearest bag, then home.
+      let ltBack: { x: number; y: number } | null = null;
+      if (lt && s.net) {
+        s.net.runTruck(now, dt);
+        const pose = poseAt(lt.t.route, lt.t.s);
+        const back = rearOf(pose);
+        ltBack = back;
+        const ev = live.current.onTruck;
+        const canRob = p.me.chog !== null && !p.me.unverified && !!p.me.gang && !jailed;
+        if (riding) {
+          s.x = back.x;
+          s.y = back.y;
+          s.moving = false;
+          s.face = pose.hx < -0.2 ? -1 : pose.hx > 0.2 ? 1 : s.face;
+        }
+        const chasing = canRob && !riding && !lt.opened && lt.t.state === 'driving';
+        const near = chasing && Math.hypot(s.x - back.x, s.y - back.y) < TRUCK.grab;
+        if (near !== s.tkNear) {
+          s.tkNear = near;
+          ev?.({ kind: near ? 'near' : 'far' });
+        }
+        if (chasing) {
+          truckGoal = back;
+          // Standing in its way: it shoves you aside (it never stops for you).
+          const fx = s.x - pose.x;
+          const fy = s.y - pose.y;
+          const along = fx * pose.hx + fy * pose.hy;
+          const across = -fx * pose.hy + fy * pose.hx;
+          if (
+            Math.abs(along) < TRUCK.length / 2 + 0.1 &&
+            Math.abs(across) < TRUCK.width / 2 + 0.25 &&
+            along > -TRUCK.length / 2 + 0.2
+          ) {
+            const push = across >= 0 ? 1 : -1;
+            const n = slide(
+              s.x,
+              s.y,
+              -pose.hy * push * 0.9 + pose.hx * 0.4,
+              pose.hx * push * 0.9 + pose.hy * 0.4,
+            );
+            s.x = n.x;
+            s.y = n.y;
+            s.ramp = 0;
+            if (now - s.tkBumpedAt > 1500) {
+              s.tkBumpedAt = now;
+              ev?.({ kind: 'bumped' });
+            }
+          }
+        }
+        if (myBags > 0) truckGoal = (p.me.gang && placeOf(p.me.gang)?.door) || null;
+        else if (canRob && lt.opened && lt.bags.length) {
+          let best = lt.bags[0]!;
+          for (const b of lt.bags)
+            if (Math.hypot(b.x - s.x, b.y - s.y) < Math.hypot(best.x - s.x, best.y - s.y)) best = b;
+          truckGoal = { x: best.x, y: best.y };
+        }
+      }
 
       const door = jailed || riding ? null : (doorAt(s.x, s.y) ?? null);
       if (door !== s.door) {
@@ -821,8 +949,12 @@ export const CityView = forwardRef<CityHandle, Props>(function CityView(props, r
         for (const o of net.people.values()) {
           if (o.id === net.you || Number.isNaN(o.nx) || now - o.seen > 3000) continue;
           if (o.npc && o.chog !== null && locked.has(o.chog)) continue;
-          const at = net.at(o, now);
+          const at =
+            ltBack && lt?.riders.has(o.id)
+              ? { x: ltBack.x, y: ltBack.y, face: o.face, moving: false }
+              : net.at(o, now);
           const c = o.cop ? POLICE : color(o.gang);
+          const tkBags = lt?.carriers.get(o.id);
           people.push({
             key: `p${o.id}`,
             chog: o.chog,
@@ -836,7 +968,7 @@ export const CityView = forwardRef<CityHandle, Props>(function CityView(props, r
             npc: o.npc && !o.cop,
             cop: o.cop,
             gang: o.gang,
-            bag: bags.get(o.id),
+            bag: bags.get(o.id) ?? (tkBags ? tkBags * BAGS.cash : undefined),
             emote: o.emote,
             said: o.said,
             tap:
@@ -900,7 +1032,9 @@ export const CityView = forwardRef<CityHandle, Props>(function CityView(props, r
         moving: s.moving,
         me: true,
         gang: p.me.gang,
-        bag: mine?.bag ?? (s.cash?.carried ? s.cash.carried * BAGS.cash : undefined),
+        bag:
+          mine?.bag ??
+          (s.cash?.carried ? s.cash.carried * BAGS.cash : myBags ? myBags * BAGS.cash : undefined),
         emote: s.emote ?? undefined,
         said: s.said ?? undefined,
       });
@@ -955,12 +1089,18 @@ export const CityView = forwardRef<CityHandle, Props>(function CityView(props, r
         }
       } else s.pk = [];
       // Local testing only: the city's state, to walk somewhere and look.
-      if (location.hostname === 'localhost') (window as unknown as { __city: unknown }).__city = s;
+      if (location.hostname === 'localhost')
+        Object.assign(window, { __city: s, __game: { route, poseAt, rearOf, placeOf } });
       r.hunts.pumpkins = s.pk.length ? [...(s.net?.pumpkins ?? []), ...s.pk] : (s.net?.pumpkins ?? []);
       r.hunts.moon = !!p.moon;
       // Christmas: snow on everything and lights on the rooflines; snow falls then, and whenever the truck is out.
       r.setChristmas(!!p.winter);
-      r.truck.snow = !!p.winter || !!s.cash;
+      r.truck.snow = !!p.winter || !!s.cash || !!lt;
+      if (lt) {
+        r.truck.truck = lt.t;
+        r.truck.bags = lt.bags;
+        r.truck.riding = lt.riders.size > 0;
+      } else if (!cp && r.truck.truck) r.truck.reset();
       const most = s.net?.wanted;
       if (most && !most.claimed)
         for (const x of people)
