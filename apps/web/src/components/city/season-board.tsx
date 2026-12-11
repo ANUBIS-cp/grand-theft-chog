@@ -85,6 +85,10 @@ export function SeasonBoard(props: { now: number; myGang: GangId | null; onGang:
       </ol>
     );
 
+  // "1st" only when a gang is really ahead (more cash, or as much but more stolen): not a tie at the start.
+  const [lead, next] = data.gangs;
+  const ahead =
+    !!lead && (!next || lead.cash > next.cash || (lead.cash === next.cash && lead.stolen > next.stolen));
   return (
     <div className="mt-3">
       <div className="rounded-[20px] bg-[linear-gradient(160deg,rgba(255,210,63,0.16),rgba(255,255,255,0.03))] p-4 ring-1 ring-inset ring-[#ffd23f]/20">
@@ -119,7 +123,7 @@ export function SeasonBoard(props: { now: number; myGang: GangId | null; onGang:
                     className="h-10 w-10 shrink-0 object-contain"
                   />
                   <span className="min-w-0 flex-1 truncate text-[14px] font-semibold">
-                    {i === 0 && <span className="mr-1 text-sys-gold">1st</span>}
+                    {i === 0 && ahead && <span className="mr-1 text-sys-gold">1st</span>}
                     {GANGS[g.gang].name}
                     {myGang === g.gang && (
                       <span className="ml-1.5 text-[11px] font-semibold text-sys-pink">Your gang</span>
