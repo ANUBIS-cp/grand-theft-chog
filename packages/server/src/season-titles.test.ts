@@ -1,14 +1,18 @@
-import type { GangId } from '@chog-city/data';
+import { CHOGS, gangOptions, type GangId } from '@chog-city/data';
 import { START_CASH } from '@chog-city/game/heist';
 import { eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { gangVaults, heistRuns, type Db } from './db/index.ts';
-import { ensureVaults } from './heists.ts';
+import { ensureVaults, setGang } from './heists.ts';
+import { claimTruck } from './hunts.ts';
+import { setOwners } from './ownership.ts';
 import { closeSeasons, seasonBoard, titlesFor } from './season-titles.ts';
 import { testDb } from './test-db.ts';
 
 const NOV = (d: number, h = 12) => Date.UTC(2026, 10, d, h);
 const DEC_1 = Date.UTC(2026, 11, 1, 0, 1);
+const DEC = (d: number, h = 12) => Date.UTC(2026, 11, d, h);
+const JAN_1 = Date.UTC(2027, 0, 1, 0, 1);
 
 let n = 0;
 function run(
@@ -141,6 +145,45 @@ describe('monthly seasons', () => {
     expect((await db.select().from(gangVaults).where(eq(gangVaults.gang, 'royals')))[0]!.cash).toBe(
       START_CASH,
     );
+  });
+
+  it('the cash truck counts: its robbers can be the richest gang and the top robber', async () => {
+    // Two Chogs born into a gang, in their gangs. Season 1 closes with nothing; December (season 2) is all truck.
+    const born = (g: GangId) => CHOGS.filter((c) => gangOptions(c).born.includes(g) && !gangOptions(c).anyGang);
+    const robA = born('lazoor')[0]!.id;
+    const robB = born('mcga')[0]!.id;
+    await setOwners(db, [
+      { tokenId: robA, owner: '0x00000000000000000000000000000000000000aa', block: 1 },
+      { tokenId: robB, owner: '0x00000000000000000000000000000000000000bb', block: 1 },
+    ]);
+    await setGang(db, '0x00000000000000000000000000000000000000aa', robA, 'lazoor');
+    await setGang(db, '0x00000000000000000000000000000000000000bb', robB, 'mcga');
+    await closeSeasons(db, DEC_1);
+    const truck = (chog: number, gang: GangId, slot: number, trip: number, bags: number, now: number) =>
+      claimTruck(db, { slot, chog, trip, gang, bags, now });
+    // robA gets 5 then 4 bags home off one truck; robB 6 off another.
+    expect((await truck(robA, 'lazoor', 1, 1, 5, DEC(10))).paid).toBe(5 * 125);
+    await truck(robA, 'lazoor', 1, 2, 4, DEC(10));
+    await truck(robB, 'mcga', 2, 1, 6, DEC(11));
+
+    const board = await seasonBoard(db, DEC(20));
+    expect(board!.robbers[0]).toMatchObject({ chogId: robA, gang: 'lazoor', amount: 9 * 125 });
+    expect(board!.robbers[1]).toMatchObject({ chogId: robB, gang: 'mcga', amount: 6 * 125 });
+    expect(board!.gangs[0]).toMatchObject({ gang: 'lazoor', stolen: 9 * 125 });
+
+    expect(await closeSeasons(db, JAN_1)).toEqual([2]);
+    const t = await titlesFor(db, [robA, robB]);
+    expect(
+      t
+        .get(robA)!
+        .map((x) => x.name)
+        .sort(),
+    ).toEqual(['Richest Gang', 'Top Robber']);
+    expect(t.has(robB)).toBe(false);
+    // A truck in January belongs to January.
+    await truck(robB, 'mcga', 3, 1, 2, JAN_1 + 3_600_000);
+    const jan = await seasonBoard(db, JAN_1 + 7_200_000);
+    expect(jan!.robbers).toEqual([expect.objectContaining({ chogId: robB, amount: 2 * 125 })]);
   });
 
   it('the board shows who is leading now and when it ends', async () => {

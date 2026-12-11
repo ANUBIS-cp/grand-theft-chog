@@ -2,15 +2,16 @@ import { GANG_IDS, type GangId } from '@chog-city/data';
 import { SEASON_1_START, seasonOf, type Season } from '@chog-city/game';
 import { START_CASH } from '@chog-city/game/heist';
 import { and, asc, desc, eq, gte, inArray, isNull, lt, or, sql } from 'drizzle-orm';
-import { gangVaults, heistRuns, seasonTitles, seasonsClosed, type Db } from './db/index.ts';
+import { gangVaults, heistRuns, seasonTitles, seasonsClosed, truckHauls, type Db } from './db/index.ts';
 
 // Monthly seasons (the owner's roadmap): when a season ends, the richest gang, the top robber and the best guard
 // get a title written onto their Chogs for good (it belongs to the token, so it stays when the Chog is sold),
 // and every gang vault starts the next season with the same cash.
 //
 // - Richest gang: the biggest vault when the season ends (a tie goes to the gang that stole more that season).
-//   The title goes on every Chog of that gang that robbed a vault or caught a robber that season.
-// - Top robber: the Chog that stole the most cash that season (escapes only, bags that got home).
+//   The title goes on every Chog of that gang that robbed a vault, got cash-truck bags home or caught a robber.
+// - Top robber: the Chog that stole the most cash that season (escapes only, bags that got home), cash-truck bags
+//   home included (owner, 11 Dec: the truck counts towards the titles).
 // - Best guard: the Chog that caught the most robbers that season (a tie goes to the one that stopped more cash).
 // A title needs something real behind it: a season where nobody robbed anyone hands out none.
 
@@ -42,19 +43,28 @@ export interface Standings {
 
 const inSeason = (s: Season) =>
   and(gte(heistRuns.finishedAt, new Date(s.from)), lt(heistRuns.finishedAt, new Date(s.to)));
+const truckInSeason = (s: Season) =>
+  and(gte(truckHauls.at, new Date(s.from)), lt(truckHauls.at, new Date(s.to)));
 /** A real robbery, not a jail break-out; for escapes, only a bag that made it home (or had no run home). */
 const robbery = isNull(heistRuns.prisoner);
 const banked = or(isNull(heistRuns.getaway), eq(heistRuns.getaway, 'home'));
 
 /** Who leads a season right now (or led it, for one that's over), best first. */
 export async function standings(db: Db, season: Season, limit = 5): Promise<Standings> {
-  const [vaultRows, stolenRows, robbers, guards] = await Promise.all([
+  const [vaultRows, stolenRows, truckGangs, vaultRobbers, truckRobbers, guards] = await Promise.all([
     db.select({ gang: gangVaults.gang, cash: gangVaults.cash }).from(gangVaults),
     db
       .select({ gang: heistRuns.gang, n: sql<number>`coalesce(sum(${heistRuns.moved}), 0)::int` })
       .from(heistRuns)
       .where(and(inSeason(season), robbery, eq(heistRuns.result, 'escaped'), banked))
       .groupBy(heistRuns.gang),
+    // The cash truck's bags home are stolen cash too.
+    db
+      .select({ gang: truckHauls.gang, n: sql<number>`coalesce(sum(${truckHauls.cash}), 0)::int` })
+      .from(truckHauls)
+      .where(truckInSeason(season))
+      .groupBy(truckHauls.gang),
+    // Every robber, vaults and truck, added up below (one Chog can do both, so no limit before the sum).
     db
       .select({
         chogId: heistRuns.chogId,
@@ -64,9 +74,17 @@ export async function standings(db: Db, season: Season, limit = 5): Promise<Stan
       })
       .from(heistRuns)
       .where(and(inSeason(season), robbery, eq(heistRuns.result, 'escaped'), banked))
-      .groupBy(heistRuns.chogId)
-      .orderBy(desc(sql`sum(${heistRuns.moved})`), desc(sql`count(*)`), asc(heistRuns.chogId))
-      .limit(limit),
+      .groupBy(heistRuns.chogId),
+    db
+      .select({
+        chogId: truckHauls.chogId,
+        gang: sql<GangId>`min(${truckHauls.gang})`,
+        amount: sql<number>`sum(${truckHauls.cash})::int`,
+        second: sql<number>`count(*)::int`,
+      })
+      .from(truckHauls)
+      .where(truckInSeason(season))
+      .groupBy(truckHauls.chogId),
     db
       .select({
         chogId: sql<number>`${heistRuns.caughtBy}`,
@@ -87,7 +105,20 @@ export async function standings(db: Db, season: Season, limit = 5): Promise<Stan
       .orderBy(desc(sql`count(*)`), desc(sql`sum(${heistRuns.moved})`), asc(heistRuns.caughtBy))
       .limit(limit),
   ]);
-  const stolen = new Map(stolenRows.map((r) => [r.gang, r.n]));
+  const stolen = new Map<GangId, number>();
+  for (const r of [...stolenRows, ...truckGangs]) stolen.set(r.gang, (stolen.get(r.gang) ?? 0) + Number(r.n));
+  const robbing = new Map<number, ChogStanding>();
+  for (const r of [...vaultRobbers, ...truckRobbers]) {
+    const id = Number(r.chogId);
+    const had = robbing.get(id);
+    if (had) {
+      had.amount += Number(r.amount);
+      had.second += Number(r.second);
+    } else robbing.set(id, { chogId: id, gang: r.gang, amount: Number(r.amount), second: Number(r.second) });
+  }
+  const robbers = [...robbing.values()]
+    .sort((a, b) => b.amount - a.amount || b.second - a.second || a.chogId - b.chogId)
+    .slice(0, limit);
   const cash = new Map(vaultRows.map((r) => [r.gang, r.cash]));
   const gangs = GANG_IDS.map((gang) => ({
     gang,
@@ -102,11 +133,14 @@ export async function standings(db: Db, season: Season, limit = 5): Promise<Stan
   };
 }
 
-/** The Chogs of `gang` that took part in a season: robbed a vault or caught a robber for it. */
+/** The Chogs of `gang` that took part in a season: robbed a vault, got cash-truck bags home, or caught a robber. */
 async function playedFor(db: Db, gang: GangId, season: Season): Promise<number[]> {
   const rows = await db.execute<{ id: number }>(sql`
     select distinct ${heistRuns.chogId} as id from ${heistRuns}
       where ${heistRuns.gang} = ${gang} and ${inSeason(season)} and ${robbery}
+    union
+    select distinct ${truckHauls.chogId} as id from ${truckHauls}
+      where ${truckHauls.gang} = ${gang} and ${truckInSeason(season)}
     union
     select distinct ${heistRuns.caughtBy} as id from ${heistRuns}
       where ${heistRuns.target} = ${gang} and ${heistRuns.caughtBy} is not null and ${inSeason(season)}

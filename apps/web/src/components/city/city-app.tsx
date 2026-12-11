@@ -680,7 +680,7 @@ export function CityApp() {
   const [truckLive, setTruckLive] = useState(false);
   /** The live truck is in town right now. */
   const [truckInTown, setTruckInTown] = useState(false);
-  // New things (raid alerts, the season tab) are the owner's to try first; everyone gets them once the owner says so.
+  // New things (the season tab) are the owner's to try first; everyone gets them once the owner says so.
   // Local testing sees the previews too (nobody else's wallet can sign in there).
   const [local, setLocal] = useState(false);
   useEffect(() => setLocal(location.hostname === 'localhost'), []);
@@ -711,8 +711,9 @@ export function CityApp() {
     }
     setAlertNudge(false);
   };
+  // Raid alerts are for every holder in a gang (live for everyone 11 Dec): a one-time nudge 20 s in.
   useEffect(() => {
-    if (!preview || !chog?.gang) return;
+    if (!chog?.gang) return;
     let seen = false;
     try {
       seen = localStorage.getItem('raid-alerts-nudged') === '1';
@@ -722,7 +723,7 @@ export function CityApp() {
     if (seen || !('Notification' in window) || Notification.permission !== 'default') return;
     const t = setTimeout(() => setAlertNudge(true), 20_000);
     return () => clearTimeout(t);
-  }, [preview, chog?.gang]);
+  }, [chog?.gang]);
   // Arriving from a raid alert on your phone: that robbery's banner (tap it to jump in), or say it's over.
   const raidLink = useRef<string | null>(
     typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('raid'),
@@ -2281,7 +2282,7 @@ export function CityApp() {
               onBurned={burned}
             />
           )}
-          {preview && chog?.gang && <RaidAlerts gang={GANGS[chog.gang].name} />}
+          {chog?.gang && <RaidAlerts gang={GANGS[chog.gang].name} />}
           {me?.address && (
             <button
               className="mt-5 inline-flex items-center gap-1.5 text-[13px] text-white/60 hover:text-white"

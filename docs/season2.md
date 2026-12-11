@@ -114,8 +114,8 @@ The December event is the Armored Truck from the owner's picks, on foot for now 
 ## Build order
 
 1. **Fight Night.** Built; live once the owner says.
-2. **Raid alerts:** the installable app with push notifications, and Telegram.
-3. **Monthly seasons and titles on the Chog,** with the career record; Season 1 starts on a date the owner picks.
+2. **Raid alerts:** the installable app with push notifications, and Telegram. Phone alerts live for every holder in a gang since 11 Dec (switch on the Chog card, a one-time nudge, 'Send me a test alert'); only real push services' addresses are accepted. Checked end to end through Google's push service on 11 Dec; iPhone (Apple's push service) not tested. Telegram alerts not built.
+3. **Monthly seasons and titles on the Chog,** with the career record; Season 1 starts on a date the owner picks. Cash-truck bags home count toward the titles (owner, 11 Dec): stolen cash for Richest Gang and Top Robber, and truck robbers of the richest gang get its title.
 4. **Winter heist,** for December.
 5. **Crew theft and the Armored Truck.**
 6. **Vault upgrades in $CHOG.**

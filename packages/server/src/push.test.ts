@@ -3,7 +3,15 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { delegations, type Db } from './db/index.ts';
 import { setGang } from './heists.ts';
 import { setOwners } from './ownership.ts';
-import { PUSH_GAP_MS, dropPushSub, notifyRaid, savePushSub, setPushSender, testPush } from './push.ts';
+import {
+  PUSH_GAP_MS,
+  dropPushSub,
+  notifyRaid,
+  pushEndpointOk,
+  savePushSub,
+  setPushSender,
+  testPush,
+} from './push.ts';
 import { testDb } from './test-db.ts';
 
 const A = '0x00000000000000000000000000000000000000aa';
@@ -13,7 +21,10 @@ const NOW = Date.UTC(2026, 10, 20, 12);
 const born = (g: 'lazoor' | 'mcga') => CHOGS.find((c) => gangOptions(c).born.includes(g) && !gangOptions(c).anyGang)!.id;
 const lazoorChog = born('lazoor');
 const mcgaChog = born('mcga');
-const sub = (n: string) => ({ endpoint: `https://push.example/${n}`, keys: { p256dh: `p-${n}`, auth: `a-${n}` } });
+const sub = (n: string) => ({
+  endpoint: `https://fcm.googleapis.com/fcm/send/${n}`,
+  keys: { p256dh: `p-${n}`, auth: `a-${n}` },
+});
 
 describe('raid alerts', () => {
   let db: Db;
@@ -44,7 +55,7 @@ describe('raid alerts', () => {
 
   it("tells the robbed gang, not the robber, with a link to that robbery", async () => {
     expect(await raid()).toBe(1);
-    expect(sent.map((s) => s.endpoint)).toEqual(['https://push.example/a']);
+    expect(sent.map((s) => s.endpoint)).toEqual(['https://fcm.googleapis.com/fcm/send/a']);
     expect(sent[0]!.msg.url).toBe('/play?raid=run-1');
     expect(sent[0]!.msg.title).toContain('vault is being robbed');
   });
@@ -62,7 +73,7 @@ describe('raid alerts', () => {
   });
 
   it('forgets a phone that unsubscribed, and a wallet can turn its own alerts off', async () => {
-    gone.add('https://push.example/a');
+    gone.add('https://fcm.googleapis.com/fcm/send/a');
     expect(await raid()).toBe(0);
     gone.clear();
     expect(await raid(NOW + PUSH_GAP_MS * 2)).toBe(0);
@@ -71,6 +82,30 @@ describe('raid alerts', () => {
     expect(await raid(NOW + PUSH_GAP_MS * 3)).toBe(1);
     await dropPushSub(db, A, sub('a2').endpoint);
     expect(await raid(NOW + PUSH_GAP_MS * 4)).toBe(0);
+  });
+
+  it('only takes push addresses from the real push services', async () => {
+    for (const ok of [
+      'https://fcm.googleapis.com/fcm/send/abc',
+      'https://web.push.apple.com/QGx',
+      'https://updates.push.services.mozilla.com/wpush/v2/x',
+      'https://wns2-par02p.notify.windows.com/w/?token=x',
+    ])
+      expect(pushEndpointOk(ok)).toBe(true);
+    for (const bad of [
+      'http://fcm.googleapis.com/fcm/send/abc',
+      'https://fcm.googleapis.com:8443/x',
+      'https://169.254.169.254/computeMetadata/v1/',
+      'https://localhost/x',
+      'https://evil.example/fcm.googleapis.com',
+      'https://fcm.googleapis.com.evil.example/x',
+      'https://user:pw@fcm.googleapis.com/x',
+      'not a url',
+    ])
+      expect(pushEndpointOk(bad)).toBe(false);
+    await expect(
+      savePushSub(db, A, { endpoint: 'https://127.0.0.1/x', keys: { p256dh: 'p-xxxxxxxx', auth: 'a-xxxxxx' } }),
+    ).rejects.toThrow();
   });
 
   it('a test alert goes to your own phones right away', async () => {

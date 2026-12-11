@@ -1,4 +1,4 @@
-import { dropPushSub, pushPublicKey, savePushSub } from '@chog-city/server';
+import { dropPushSub, pushEndpointOk, pushPublicKey, savePushSub } from '@chog-city/server';
 import { z } from 'zod';
 import { db } from '@/server/db';
 import { error, json } from '@/server/http';
@@ -14,7 +14,7 @@ export async function GET() {
 }
 
 const Sub = z.object({
-  endpoint: z.string().url().max(1000),
+  endpoint: z.string().url().max(1000).refine(pushEndpointOk),
   keys: z.object({ p256dh: z.string().min(10).max(200), auth: z.string().min(8).max(100) }),
 });
 

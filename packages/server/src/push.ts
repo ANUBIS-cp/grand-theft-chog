@@ -50,7 +50,31 @@ const send = () => (sender === undefined ? (sender = defaultSender()) : sender);
 
 export const pushPublicKey = () => process.env.VAPID_PUBLIC_KEY ?? null;
 
+/**
+ * A phone's push address must belong to a real push service (Chrome/Android, Apple, Firefox, Edge): the server
+ * sends a request to it, so an address anyone could type would let them aim our server at any site.
+ */
+export function pushEndpointOk(endpoint: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(endpoint);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'https:' || u.port || u.username || u.password) return false;
+  const h = u.hostname.toLowerCase();
+  return (
+    h === 'fcm.googleapis.com' ||
+    h === 'android.googleapis.com' ||
+    h === 'updates.push.services.mozilla.com' ||
+    h === 'web.push.apple.com' ||
+    h.endsWith('.push.apple.com') ||
+    h.endsWith('.notify.windows.com')
+  );
+}
+
 export async function savePushSub(db: Db, address: string, sub: PushSub): Promise<void> {
+  if (!pushEndpointOk(sub.endpoint)) throw new Error('not a push service');
   const row = { endpoint: sub.endpoint, address: address.toLowerCase(), p256dh: sub.keys.p256dh, auth: sub.keys.auth };
   await db.insert(pushSubs).values(row).onConflictDoUpdate({ target: pushSubs.endpoint, set: row });
 }
@@ -74,6 +98,7 @@ async function deliver(db: Db, rows: (typeof pushSubs.$inferSelect)[], msg: Push
   let sent = 0;
   await Promise.all(
     rows.map(async (r) => {
+      if (!pushEndpointOk(r.endpoint)) return;
       const { gone } = await out({ endpoint: r.endpoint, keys: { p256dh: r.p256dh, auth: r.auth } }, payload);
       if (gone) await db.delete(pushSubs).where(eq(pushSubs.endpoint, r.endpoint));
       else {
