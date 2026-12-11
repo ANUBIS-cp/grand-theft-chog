@@ -103,7 +103,8 @@ export function SeasonBoard(props: { now: number; myGang: GangId | null; onGang:
             <Crown size={18} weight="fill" className="text-sys-gold" /> Richest gang
           </h3>
           <p className="mt-1 text-[12px] leading-snug text-white/55">
-            Biggest vault when the season ends. Every Chog in it that robbed or guarded gets the title.
+            Biggest vault when the season ends. Every Chog in it that robbed a vault or the cash truck, or
+            guarded, gets the title.
           </p>
           <ol className="mt-2 flex flex-col gap-1.5">
             {data.gangs.map((g, i) => (
@@ -136,11 +137,13 @@ export function SeasonBoard(props: { now: number; myGang: GangId | null; onGang:
           <h3 className="flex items-center gap-1.5 font-display text-[17px] leading-none">
             <SealCheck size={18} weight="fill" className="text-sys-gold" /> Top robber
           </h3>
-          <p className="mt-1 text-[12px] leading-snug text-white/55">Most cash stolen and brought home.</p>
+          <p className="mt-1 text-[12px] leading-snug text-white/55">
+            Most cash stolen and brought home, cash-truck bags included.
+          </p>
           {people(
             data.robbers,
             (l) => `stole ${money(l.amount)}`,
-            'Nobody yet. Rob a vault and get home with the bag to get on here.',
+            'Nobody yet. Get a bag home from a vault or the cash truck to get on here.',
           )}
         </section>
         <section>

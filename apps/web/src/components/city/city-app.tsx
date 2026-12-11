@@ -680,8 +680,8 @@ export function CityApp() {
   const [truckLive, setTruckLive] = useState(false);
   /** The live truck is in town right now. */
   const [truckInTown, setTruckInTown] = useState(false);
-  // New things (the season tab) are the owner's to try first; everyone gets them once the owner says so.
-  // Local testing sees the previews too (nobody else's wallet can sign in there).
+  // The owner's practice runs (the cash truck's practice pill). Local testing sees them too (nobody else's
+  // wallet can sign in there).
   const [local, setLocal] = useState(false);
   useEffect(() => setLocal(location.hostname === 'localhost'), []);
   // The owner's wallets are the server's ADMIN_WALLETS (/api/war/me says `admin`), so every one of them sees it.
@@ -2302,20 +2302,15 @@ export function CityApp() {
         <Board onClose={() => setSheet(null)}>
           <div className="flex flex-wrap items-end justify-between gap-2 pr-12">
             <h2 className="font-display text-[25px] leading-none sm:text-[31px]">Gang board</h2>
-            <div
-              className={cn(
-                'relative grid rounded-[11px] bg-fill-2 p-[3px]',
-                preview ? 'grid-cols-3' : 'grid-cols-2',
-              )}
-            >
+            <div className="relative grid grid-cols-3 rounded-[11px] bg-fill-2 p-[3px]">
               <span
                 className="absolute bottom-[3px] left-[3px] top-[3px] rounded-[9px] bg-white/[0.16] shadow-[0_3px_8px_rgba(0,0,0,0.25)] transition-transform duration-300 ease-[cubic-bezier(.2,.9,.3,1.1)]"
                 style={{
-                  width: `calc((100% - 6px) / ${preview ? 3 : 2})`,
+                  width: 'calc((100% - 6px) / 3)',
                   transform: `translateX(${boardTab === 'hits' ? '100%' : boardTab === 'season' ? '200%' : '0'})`,
                 }}
               />
-              {(preview ? (['gangs', 'hits', 'season'] as const) : (['gangs', 'hits'] as const)).map((k) => (
+              {(['gangs', 'hits', 'season'] as const).map((k) => (
                 <button
                   key={k}
                   onClick={() => setBoardTab(k)}
