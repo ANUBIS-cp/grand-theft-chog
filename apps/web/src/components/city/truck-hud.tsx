@@ -51,7 +51,11 @@ export function TruckPill(props: { now: number; inTown: boolean; onOpen: () => v
           : 'glass',
       )}
     >
-      <img src="/art/truck/truck.webp" alt="" className="h-7 w-7 rotate-90 object-contain max-sm:h-6 max-sm:w-6" />
+      <img
+        src="/art/truck/truck.webp"
+        alt=""
+        className="h-7 w-7 rotate-90 object-contain max-sm:h-6 max-sm:w-6"
+      />
       <span className="leading-none">
         <span
           className={cn(
@@ -61,7 +65,12 @@ export function TruckPill(props: { now: number; inTown: boolean; onOpen: () => v
         >
           {props.inTown ? 'CASH TRUCK' : 'Cash truck in'}
         </span>
-        <span className="mt-0.5 block text-[14px] font-semibold tabular-nums max-sm:text-[13px]">
+        {/* The server's clock is a second or so behind the phone's: without this the browser threw the whole page
+            away and built it again on every first visit. */}
+        <span
+          suppressHydrationWarning
+          className="mt-0.5 block text-[14px] font-semibold tabular-nums max-sm:text-[13px]"
+        >
           {props.inTown ? 'In town now' : clock(truckDue(slot!) - props.now)}
         </span>
       </span>
@@ -194,7 +203,10 @@ function TruckEnd(props: {
               <span>Again</span>
             </button>
           )}
-          <button onClick={props.onDone} className={cn('btn press flex-1', props.live ? 'btn-gold' : 'btn-glass')}>
+          <button
+            onClick={props.onDone}
+            className={cn('btn press flex-1', props.live ? 'btn-gold' : 'btn-glass')}
+          >
             <span>Done</span>
           </button>
         </div>
