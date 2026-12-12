@@ -418,12 +418,17 @@ export function CityApp() {
     if (done) return;
     const t = setTimeout(
       () =>
-        setBanner({
-          id: 'welcome',
-          title: 'Try a practice robbery',
-          line: 'Follow the gold arrow to the practice vault. No wallet needed.',
-          tone: 'win',
-        }),
+        // With the cash truck in town its banner stays: that's the thing happening now.
+        setBanner((was) =>
+          was?.id.startsWith('tk')
+            ? was
+            : {
+                id: 'welcome',
+                title: 'Try a practice robbery',
+                line: 'Follow the gold arrow to the practice vault. No wallet needed.',
+                tone: 'win',
+              },
+        ),
       1500,
     );
     return () => clearTimeout(t);
@@ -1618,6 +1623,16 @@ export function CityApp() {
           // The live truck can be robbed by a Chog in a gang that isn't in jail.
           const canRob = !!chog?.gang && !(chog.jailedUntil && chog.jailedUntil > Date.now());
           const live = truckLive || !truck;
+          // Why this player can't rob it yet, and the way in: most arrive as a guest or with a pasted address.
+          const joinLine = peekChog
+            ? `You’re only practising as ${peekChog.name}. Tap here to verify your wallet and rob it: $125 a bag.`
+            : !me?.address
+              ? 'Got a Chog? Tap here to verify it and rob the truck: $125 a bag.'
+              : !chog
+                ? 'Holders rob it: get a Chog in a gang to join in.'
+                : !chog.gang
+                  ? 'Pick a gang for your Chog to join in.'
+                  : 'You’re in jail for this one. The next truck comes in 3 hours.';
           if (e.kind === 'arrived') {
             setTruckInTown(true);
             if (canRob && live) {
@@ -1630,12 +1645,13 @@ export function CityApp() {
               id: `tk${Date.now()}`,
               title: e.opened ? 'The cash truck’s been cracked!' : 'The cash truck is in town!',
               line: !canRob
-                ? 'Holders rob it: get a Chog in a gang to join in.'
+                ? joinLine
                 : e.opened
                   ? 'Its bags are on the street. Follow the gold arrow, grab some and run them home.'
                   : 'Follow the gold arrow. It’s faster than you on a straight road: catch it at a corner and jump on the back.',
               tone: 'alarm',
               long: true,
+              verify: !me?.address,
             });
             return;
           }
@@ -1834,9 +1850,10 @@ export function CityApp() {
                 setBanner({
                   id: `tp${Date.now()}`,
                   title: truckInTown ? 'The cash truck is in town' : 'The cash truck',
-                  line: 'Every 3 hours on the hour (UTC) it drives through the city. Catch it at a corner, jump on the back and pick the lock: 12 bags, $125 each into your gang’s vault if you get them home before the guards catch you.',
+                  line: `Every 3 hours on the hour (UTC) it drives through the city. Catch it at a corner, jump on the back and pick the lock: 12 bags, $125 each into your gang’s vault if you get them home before the guards catch you.${me?.address ? '' : ' Tap here to verify your Chog and join in.'}`,
                   tone: 'alarm',
                   long: true,
+                  verify: !me?.address,
                 })
               }
             />
@@ -1912,7 +1929,13 @@ export function CityApp() {
             if (raid.run && chog && !jailedNow) void defend(raid);
             else view.current?.walkTo(raid.target);
             setRaid(null);
-          } else setBanner(null);
+          } else {
+            if (banner?.verify) {
+              setVerifyFirst(true);
+              setSheet('connect');
+            }
+            setBanner(null);
+          }
         };
         return (
           <>

@@ -372,6 +372,8 @@ export interface BannerData {
   tone: 'win' | 'lose' | 'alarm';
   /** A longer message: shown in full (not cut to two lines on a phone) and for longer. */
   long?: boolean;
+  /** A tap opens the wallet check (for someone who can't join in until their Chog is verified). */
+  verify?: boolean;
 }
 
 const TONE = {
